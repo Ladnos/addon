@@ -4,7 +4,7 @@
 ## Notes-ruRU: Расчёт выкупа рынка, вложений, прибыли, ликвидности и рисков для перепродажи на аукционе.
 ## Author: Ladnos
 ## Version: 0.1.0
-## OptionalDeps: Auctionator
+## OptionalDeps: Auctionator, TradeSkillMaster
 ## SavedVariables: PerekupDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 

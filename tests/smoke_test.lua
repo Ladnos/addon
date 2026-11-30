@@ -22,7 +22,7 @@ local function obj()
     return nil
   end })
 end
-G.CreateFrame = function() return obj() end
+G.CreateFrame = function(_, name) local o = obj(); if name then G[name] = o end; return o end
 G.UIParent = obj(); G.UISpecialFrames = {}; G.tinsert = table.insert
 G.GameTooltip = obj()
 G.time = os.time; G.date = os.date
@@ -58,6 +58,7 @@ G.Auctionator = {
   Database = { GetPriceHistory = function() return { { minSeen = 900, available = 300 }, { minSeen = 1100, available = 250 }, { minSeen = 1000 } } end },
 }
 G.print = print
+G.GetMoney = function() return 50000 end
 
 local ns = {}
 for _, f in ipairs({ "Calc", "Data", "UI", "Perekup" }) do
@@ -78,7 +79,24 @@ local realTime = os.time
 G.time = function() return realTime() + 7200 end
 G.SlashCmdList.PEREKUP("scan")
 
+-- предложенная цена подставляется сама
+assert(G.PerekupFrame.sell:GetText() ~= "", "цена не предложена")
+for _, l in ipairs(captured) do if type(l) == "string" and l:find("Предложенная цена") then print(l) end end
+-- основной режим: своя цена (ручной ввод отключает автоподбор)
+G.PerekupFrame.sell:SetText("6с")
+G.PerekupFrame.sell.auto = false
+G.PerekupFrame.inflow:SetText("20")
+ns.UI.Recalc()
 local function flat(l) return type(l) == "table" and table.concat(l.cols, " | ") or l end
 for _, l in ipairs(captured) do print(flat(l)) end
 assert(#captured > 5, "вывод пустой")
+-- источники продаж: TSM важнее сканов, без сканов и TSM — история Auctionator
+G.TSM_API = { GetCustomPriceValue = function(src) return 42 end }
+local v, _, src = ns.Data.SalesEstimate(2589, LINK)
+assert(v == 42 and src:find("TSM"), "TSM не подхватился")
+G.TSM_API = nil
+ns.Data.ClearSnapshots(2589)
+G.Auctionator.Database.GetPriceHistory = function() return { { rawDay = 3, available = 60 }, { rawDay = 1, available = 100 }, { rawDay = 2, available = 80 } } end
+v, _, src = ns.Data.SalesEstimate(2589, LINK)
+assert(v == 20 and src:find("Auctionator"), "история Auctionator не подхватилась: " .. tostring(v))
 print("SMOKE OK")

@@ -261,3 +261,60 @@ function Data.AuctionatorAvailable(itemID, link)
   end
   return nil
 end
+
+-- Дневные остатки на аукционе из истории Auctionator, от старых к новым.
+function Data.AuctionatorAvailabilitySeries(itemID, link)
+  if not (Auctionator and Auctionator.Database and Auctionator.Database.GetPriceHistory) then return {} end
+  local keys = { tostring(itemID) }
+  if link and Auctionator.Utilities and Auctionator.Utilities.BasicDBKeyFromLink then
+    local ok, key = pcall(Auctionator.Utilities.BasicDBKeyFromLink, link)
+    if ok and type(key) == "string" then table.insert(keys, 1, key) end
+  end
+  for _, key in ipairs(keys) do
+    local ok, history = pcall(Auctionator.Database.GetPriceHistory, Auctionator.Database, key)
+    if ok and type(history) == "table" then
+      local days = {}
+      for i, day in ipairs(history) do
+        if type(day) == "table" and type(day.available) == "number" then
+          days[#days + 1] = { order = tonumber(day.rawDay) or -i, available = day.available }
+        end
+      end
+      if #days > 1 then
+        table.sort(days, function(a, b) return a.order < b.order end)
+        local series = {}
+        for _, d in ipairs(days) do series[#series + 1] = d.available end
+        return series
+      end
+    end
+  end
+  return {}
+end
+
+-- Продажи в день из TradeSkillMaster, если он установлен и у него есть данные по региону.
+-- Возвращает число или nil.
+function Data.TSMSales(itemID)
+  if not (TSM_API and TSM_API.GetCustomPriceValue) then return nil end
+  local itemString = "i:" .. tostring(itemID)
+  for _, src in ipairs({ "DBRegionSoldPerDay", "dbregionsoldperday" }) do
+    local ok, v = pcall(TSM_API.GetCustomPriceValue, src, itemString)
+    if ok and type(v) == "number" and v > 0 then return v end
+  end
+  return nil
+end
+
+-- Лучшая доступная оценка продаж в день: TSM -> сканы -> история Auctionator.
+-- Возвращает продаж/день, новых лотов/день (может быть nil), описание источника.
+function Data.SalesEstimate(itemID, link)
+  local snapV, snapW, hours = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
+  local tsm = Data.TSMSales(itemID)
+  if tsm then return tsm, snapW, "TSM, регион" end
+  if snapV then return snapV, snapW, string.format("по сканам за %.0f ч", hours) end
+  local v, days = ns.Calc.SalesFromAvailability(Data.AuctionatorAvailabilitySeries(itemID, link))
+  if v then return v, nil, string.format("по истории Auctionator за %d дн., нижняя оценка", days) end
+  return nil, nil, nil
+end
+
+function Data.PlayerMoney()
+  if type(GetMoney) == "function" then return GetMoney() end
+  return nil
+end

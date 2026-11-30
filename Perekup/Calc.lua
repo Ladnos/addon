@@ -107,6 +107,30 @@ function Calc.Scenario(opts)
   }
 end
 
+-- Основной режим: игрок задаёт свою цену P (минимальная цена на рынке после выкупа).
+-- Выкупаем все чужие лоты дешевле P и выставляем свои по P.
+-- Лоты ровно по P не выкупаем: они стоят по той же цене и продаются наравне с нашими (equalQty).
+function Calc.ForPrice(levels, P, opts)
+  opts = opts or {}
+  local s = Calc.Scenario({
+    levels = levels, buyUpTo = P - 1, sell = P,
+    cut = opts.cut, depositPerUnit = opts.depositPerUnit,
+  })
+  local equal, above, nextAbove = 0, 0, nil
+  for _, lv in ipairs(levels) do
+    if lv.price == P then equal = equal + lv.qty
+    elseif lv.price > P then
+      above = above + lv.qty
+      nextAbove = nextAbove or lv.price
+    end
+  end
+  s.equalQty = equal
+  s.aboveQty = above
+  s.nextAbove = nextAbove
+  s.affordable = not opts.budget or opts.budget <= 0 or s.investment <= opts.budget
+  return s
+end
+
 -- Перебрать все пороги выкупа (каждый уровень цены) и посчитать сценарии.
 -- Если sell не задан, цена продажи = следующий уровень минус 1 медь.
 -- budget (необязательно) — ограничение на вложения.
@@ -147,7 +171,8 @@ end
 --                                цене P0 (медиана), e — эластичность спроса (1 = поднял цену вдвое,
 --                                продаж стало вдвое меньше).
 --   W                         — сколько новых штук в день выставляют конкуренты. Чтобы удержать цену,
---                                их приходится откупать (по цене inflowPrice) и продавать вместе со своими.
+--                                их приходится откупать (по умолчанию за S - 1 медь: конкуренты подрезают
+--                                нашу цену) и продавать вместе со своими.
 --   Чистый спрос D = V - W. Если D <= 0, удержать цену нельзя: рынок наполняется быстрее, чем продаётся.
 --   Время распродажи T = Q / D дней.
 --   За это время откупаем W*T штук, продаём V*T штук.
@@ -156,7 +181,7 @@ end
 --   Стресс-тест: на день H сдаёмся и сливаем остаток по P0.
 --
 -- p: salesPerDay (V0), refPrice (P0), elasticity (e, по умолчанию 1), inflowPerDay (W, по умолчанию 0),
---    inflowPrice (по умолчанию P0 или средняя закупка), durationDays (d, по умолчанию 2),
+--    inflowPrice (по умолчанию S - 1), durationDays (d, по умолчанию 2),
 --    depositPerUnit, horizonDays (H, по умолчанию 7), cut.
 function Calc.Liquidity(s, p)
   local V0 = tonumber(p.salesPerDay)
@@ -168,7 +193,8 @@ function Calc.Liquidity(s, p)
   local V = V0
   if P0 and P0 > 0 and S > 0 then V = V0 * (S / P0) ^ (-e) end
   local W = p.inflowPerDay or 0
-  local inflowPrice = p.inflowPrice or P0 or s.avgBuy
+  -- новые лоты конкуренты ставят чуть ниже нашей цены: откупаем их почти по S
+  local inflowPrice = p.inflowPrice or (S - 1)
   local d = p.durationDays or 2
   local dep = p.depositPerUnit or 0
   local H = p.horizonDays or 7
@@ -257,6 +283,165 @@ function Calc.BestLiquid(scenarios, minRoi)
     end
   end
   if not any then return Calc.Best(scenarios, minRoi) end
+  return best
+end
+
+-- Оценка продаж в день по дневным остаткам на аукционе (история Auctionator, поле available).
+-- series — количество штук на аукционе по дням, от старых к новым.
+-- Уменьшение за день считаем продажами (это нижняя граница: новые лоты за тот же день его маскируют).
+-- Возвращает продаж/день и число дней или nil.
+function Calc.SalesFromAvailability(series)
+  local drops, days = 0, 0
+  for i = 2, #(series or {}) do
+    local a, b = series[i - 1], series[i]
+    if type(a) == "number" and type(b) == "number" then
+      days = days + 1
+      if b < a then drops = drops + (a - b) end
+    end
+  end
+  if days == 0 then return nil end
+  return drops / days, days
+end
+
+-- Сколько можно потратить: золото персонажа, ограниченное лимитом трат (cap). Любое из двух может быть nil.
+function Calc.Budget(money, cap)
+  if cap and cap > 0 then
+    if money then return math.min(money, cap) end
+    return cap
+  end
+  return money
+end
+
+-- Максимальная цена, при которой продажи ещё обгоняют новые лоты конкурентов: V0*(P/P0)^(-e) > W.
+-- Выше неё удержать цену нельзя. nil — если ограничения нет (W = 0) или данных мало.
+function Calc.MaxHoldPrice(V0, W, P0, e)
+  if not (V0 and V0 > 0 and W and W > 0 and P0 and P0 > 0) then return nil end
+  if V0 <= W then return 0 end
+  if not e or e <= 0 then return nil end      -- спрос не зависит от цены: держится при любой
+  return floor(P0 * (V0 / W) ^ (1 / e))
+end
+
+-- Вердикт по сценарию своей цены.
+-- s — Calc.ForPrice, l — Calc.Liquidity (может быть nil), opts: budget, minRoi, horizonDays, cut,
+-- salesPerDay, inflowPerDay, refPrice, elasticity.
+-- Возвращает { code = "go"|"risky"|"no"|"unknown", reasons = {...}, ... }.
+function Calc.Verdict(s, l, opts)
+  opts = opts or {}
+  local cut = opts.cut or 0.05
+  local v = { reasons = {} }
+  local function why(t) v.reasons[#v.reasons + 1] = t end
+  local no, risky = false, false
+
+  v.maxHoldPrice = Calc.MaxHoldPrice(opts.salesPerDay, opts.inflowPerDay, opts.refPrice, opts.elasticity)
+
+  if s.qty == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
+
+  if l then
+    if l.fails then
+      no = true
+      why("конкуренты выставляют больше, чем продаётся по этой цене: удержать нельзя")
+    else
+      -- деньги в день во время удержания: + продажи, − откуп новых лотов
+      v.dailyDefend = floor(l.inflowPerDay * (s.sell - 1) + 0.5)
+      v.dailyIncome = floor(l.salesPerDay * s.sell * (1 - cut) + 0.5)
+      v.dailyFlow = v.dailyIncome - v.dailyDefend
+      local deficit = v.dailyFlow < 0 and -v.dailyFlow * l.days or 0
+      v.cashNeeded = s.investment + floor(deficit + 0.5)
+      if l.profit <= 0 then no = true; why("удержание съедает всю прибыль") end
+      if l.roi < (opts.minRoi or 0) then no = true; why("доходность ниже заданного минимума") end
+      if l.days > l.horizon then
+        risky = true
+        why(string.format("распродажа займёт ~%.0f дн., дольше горизонта %d дн.", l.days, l.horizon))
+      end
+      if l.stressProfit and l.stressProfit < 0 then
+        risky = true
+        why("если цена не удержится и придётся слить остаток — будет убыток")
+      end
+    end
+  else
+    v.cashNeeded = s.investment
+  end
+
+  if opts.budget and opts.budget > 0 and v.cashNeeded and v.cashNeeded > opts.budget then
+    no = true
+    why("не хватает денег: нужно " .. Calc.FormatMoney(v.cashNeeded) .. ", доступно " .. Calc.FormatMoney(opts.budget))
+  end
+  if not l and s.profit <= 0 then no = true; why("продажа по этой цене не окупает выкуп") end
+
+  if no then v.code = "no"
+  elseif not l then v.code = "unknown"; why("нет данных о продажах в день — удержание не оценить")
+  elseif risky then v.code = "risky"
+  else v.code = "go" end
+  return v
+end
+
+-- Округлить цену до "человеческой": от 1з — до серебра, от 100з — до золота.
+local function nicePrice(p)
+  if p >= 1000000 then return floor(p / 10000) * 10000 end
+  if p >= 10000 then return floor(p / 100) * 100 end
+  return floor(p)
+end
+
+-- Подобрать цену продажи P для режима «выкупить всё дешевле P».
+-- Кандидаты: на 1 медь ниже каждого уровня цены (дешевле вас никого) и сетка цен между самым дешёвым
+-- лотом и пределом удержания. Для каждого — Calc.ForPrice + Calc.Liquidity + Calc.Verdict.
+-- Выбор: сначала вердикт «стоит», потом «рискованно», внутри — максимальная прибыль с удержанием.
+-- Без данных о продажах — максимальная прибыль без удержания (вердикт «нельзя оценить»).
+-- o: cut, depositPerUnit, budget, liq (параметры Calc.Liquidity), verdict (параметры Calc.Verdict).
+-- Возвращает { price, scenario, liq, verdict, reason } или nil.
+function Calc.SuggestPrice(levels, o)
+  if not levels or #levels == 0 then return nil end
+  o = o or {}
+  local lp, vp = o.liq or {}, o.verdict or {}
+  local low, high = levels[1].price + 1, levels[#levels].price
+  local maxHold = Calc.MaxHoldPrice(lp.salesPerDay, lp.inflowPerDay, lp.refPrice, lp.elasticity)
+  if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2)) end
+
+  local seen, cands = {}, {}
+  local function addCand(p)
+    p = floor(p)
+    if p >= low and not seen[p] then seen[p] = true; cands[#cands + 1] = p end
+  end
+  for i = 2, #levels do addCand(levels[i].price - 1) end
+  if lp.refPrice then addCand(lp.refPrice) end
+  local steps = 40
+  for i = 0, steps do addCand(nicePrice(low + (high - low) * i / steps)) end
+  if #cands == 0 then addCand(high) end
+
+  local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
+  local best
+  for _, P in ipairs(cands) do
+    local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget })
+    if sc.qty > 0 then
+      local l = Calc.Liquidity(sc, lp)
+      local v = Calc.Verdict(sc, l, vp)
+      local profit = (l and not l.fails) and l.profit or sc.profit
+      local r = rank[v.code]
+      if r > 0 and profit > 0 then
+        local better = not best or r > best.rank or (r == best.rank and profit > best.profit)
+        if better then
+          best = { price = P, scenario = sc, liq = l, verdict = v, rank = r, profit = profit }
+        end
+      end
+    end
+  end
+  if not best then return nil end
+
+  local s, l = best.scenario, best.liq
+  local parts = {}
+  if l and not l.fails then
+    parts[#parts + 1] = string.format("самая прибыльная цена, которую можно удержать: продажи %.1f шт/день против %.1f новых лотов", l.salesPerDay, l.inflowPerDay)
+    if best.verdict.maxHoldPrice and best.verdict.maxHoldPrice > 0 then
+      parts[#parts + 1] = "предел удержания " .. Calc.FormatMoney(best.verdict.maxHoldPrice)
+    end
+    if l.days > 0 then parts[#parts + 1] = string.format("распродажа ~%.1f дн.", l.days) end
+  else
+    parts[#parts + 1] = "максимальная прибыль без учёта удержания (нет данных о продажах в день)"
+  end
+  if s.nextAbove and best.price == s.nextAbove - 1 then
+    parts[#parts + 1] = "на 1м ниже следующего лота " .. Calc.FormatMoney(s.nextAbove)
+  end
+  best.reason = table.concat(parts, "; ")
   return best
 end
 

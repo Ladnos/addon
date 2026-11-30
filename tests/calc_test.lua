@@ -100,5 +100,76 @@ eq(h, 24, "часов наблюдения")
 local v2 = Calc.EstimateFlow({ { t = 0, levels = { [10] = 10 } }, { t = 600, levels = { [10] = 1 } } })
 eq(v2, nil, "свой выкуп не считается продажами")
 
+-- продажи по дневным остаткам
+local sv, sd = Calc.SalesFromAvailability({ 100, 80, 90, 60 })
+eq(sv, 50 / 3, "продажи по остаткам")
+eq(sd, 3, "дней в истории")
+eq(Calc.SalesFromAvailability({ 100 }), nil, "одного дня мало")
+
+-- бюджет
+eq(Calc.Budget(5000, nil), 5000, "без лимита — всё золото")
+eq(Calc.Budget(5000, 2000), 2000, "лимит меньше золота")
+eq(Calc.Budget(1000, 2000), 1000, "золота меньше лимита")
+eq(Calc.Budget(nil, 2000), 2000, "только лимит")
+
+-- основной режим: своя цена P = 12з; уровни 8з(3), 10з(7), 20з(10) + добавим 12з(4)
+local lvP = Calc.Levels({ {price=8*G, qty=3}, {price=10*G, qty=7}, {price=12*G, qty=4}, {price=20*G, qty=10} })
+local fp = Calc.ForPrice(lvP, 12*G, { cut = 0.05, budget = 1000*G })
+eq(fp.qty, 10, "выкупаем всё дешевле P")
+eq(fp.cost, 3*8*G + 7*10*G, "затраты до P")
+eq(fp.sell, 12*G, "продаём по P")
+eq(fp.equalQty, 4, "лоты ровно по P не выкупаем")
+eq(fp.aboveQty, 10, "лоты дороже P")
+eq(fp.affordable, true, "в бюджете")
+eq(Calc.ForPrice(lvP, 12*G, { budget = 10*G }).affordable, false, "вне бюджета")
+-- откуп новых лотов по умолчанию за P - 1
+local lfp = Calc.Liquidity(fp, { salesPerDay = 4, refPrice = 10*G, elasticity = 0, inflowPerDay = 1, horizonDays = 30 })
+eq(math.abs(lfp.defendCost - lfp.defendUnits * (12*G - 1)) < 12*G, true, "откуп по P - 1")
+
+-- вердикты
+eq(Calc.MaxHoldPrice(4, 1, 10*G, 1), 40*G, "макс. цена удержания при e=1")
+eq(Calc.MaxHoldPrice(4, 0, 10*G, 1), nil, "без конкурентов ограничения нет")
+eq(Calc.MaxHoldPrice(1, 2, 10*G, 1), 0, "продаж меньше притока — не удержать никак")
+local vp = { salesPerDay = 4, inflowPerDay = 1, refPrice = 10*G, elasticity = 1, cut = 0.05 }
+local function liqFor(P, extra)
+  local sc = Calc.ForPrice(lvP, P, { cut = 0.05, budget = extra and extra.budget })
+  local lp = Calc.Liquidity(sc, { salesPerDay = 4, refPrice = 10*G, elasticity = 1, inflowPerDay = 1, horizonDays = (extra and extra.h) or 30 })
+  local o = { budget = extra and extra.budget, cut = 0.05, salesPerDay = 4, inflowPerDay = 1, refPrice = 10*G, elasticity = 1 }
+  return Calc.Verdict(sc, lp, o), sc, lp
+end
+local v1 = liqFor(12*G)
+eq(v1.code, "go", "нормальная цена — стоит")
+eq(v1.dailyDefend, 12*G - 1, "удержание в день = приток x (P-1)")
+local v2 = liqFor(50*G)
+eq(v2.code, "no", "цена выше макс. удержания — не стоит")
+local v3 = liqFor(12*G, { budget = 10*G })
+eq(v3.code, "no", "не хватает бюджета")
+local v4 = liqFor(12*G, { h = 1 })
+eq(v4.code, "risky", "долгая распродажа — рискованно")
+local sNo = Calc.ForPrice(lvP, 12*G, {})
+eq(Calc.Verdict(sNo, nil, {}).code, "unknown", "без данных о продажах")
+
+-- подбор цены
+local liqP = { salesPerDay = 4, refPrice = 12*G, elasticity = 1, inflowPerDay = 1, horizonDays = 7, cut = 0.05 }
+local verP = { cut = 0.05, budget = 300*G, salesPerDay = 4, inflowPerDay = 1, refPrice = 12*G, elasticity = 1 }
+local sug = Calc.SuggestPrice(lvP, { cut = 0.05, budget = 300*G, liq = liqP, verdict = verP })
+eq(sug ~= nil, true, "цена предложена")
+eq(sug.verdict.code, "go", "предложенная цена удерживается")
+eq(sug.price > 12*G, true, "дороже последнего выкупаемого уровня")
+-- ни одна другая цена-кандидат с вердиктом «стоит» не прибыльнее
+for P = 12*G + 100, 48*G, 100 do
+  local sc = Calc.ForPrice(lvP, P, { cut = 0.05, budget = 300*G })
+  local l = Calc.Liquidity(sc, liqP)
+  local v = Calc.Verdict(sc, l, verP)
+  if v.code == "go" and l.profit > sug.profit + 2*G then
+    eq(P, sug.price, "есть заметно более прибыльная цена"); break
+  end
+end
+eq(type(sug.reason), "string", "есть объяснение")
+-- без данных о продажах — всё равно предлагаем
+local sug2 = Calc.SuggestPrice(lvP, { cut = 0.05 })
+eq(sug2 and sug2.verdict.code, "unknown", "без данных — нельзя оценить, но цена есть")
+eq(Calc.SuggestPrice({}, {}), nil, "пустой рынок")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)
