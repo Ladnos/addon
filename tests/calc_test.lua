@@ -194,5 +194,27 @@ local ranked = Calc.RankIdeas({ { verdict = "risky", profit = 100 }, { verdict =
 eq(ranked[1].profit, 50, "сначала «стоит» с большей прибылью")
 eq(ranked[3].verdict, "risky", "рискованные в конце")
 
+-- свои лоты
+local so = Calc.ForPrice(lvP, 12*G, { cut = 0.05, ownQty = 5, ownCost = 9*G })
+eq(so.qty, 10, "свои не выкупаем")
+eq(so.sellQty, 15, "продаём выкупленные + свои")
+eq(so.ownValue, 45*G, "стоимость своих")
+eq(so.profit, Calc.NetRevenue(12*G, 15, 0.05) - so.cost - 45*G, "прибыль с учётом своих")
+local lo = Calc.Liquidity(so, { salesPerDay = 4, refPrice = 10*G, elasticity = 0, horizonDays = 30 })
+eq(math.floor(lo.days * 100 + 0.5), 375, "свои удлиняют распродажу (15/4)")
+local onlyOwn = Calc.ForPrice(Calc.Levels({ {price=20*G, qty=3} }), 12*G, { ownQty = 5, ownCost = 9*G })
+eq(Calc.Verdict(onlyOwn, nil, {}).reasons[1] ~= "дешевле этой цены лотов нет — выкупать нечего", true, "только свои — есть что продавать")
+local so2 = Calc.SuggestPrice(Calc.Levels({ {price=20*G, qty=3} }), { cut = 0.05, ownQty = 5, ownCost = 9*G,
+  liq = { salesPerDay = 4, refPrice = 10*G, elasticity = 1, horizonDays = 30 }, verdict = { salesPerDay = 4, refPrice = 10*G, elasticity = 1 } })
+eq(so2 ~= nil, true, "цена предлагается и без выкупа, если есть свои лоты")
+-- поток: свои проданные — продажи, свои выставленные — не конкуренты
+local fv, fw = Calc.EstimateFlow({
+  { t = 0, levels = { [10] = 10 }, own = 5 },
+  { t = 86400, levels = { [10] = 10 }, own = 2 },
+  { t = 172800, levels = { [10] = 10 }, own = 8 },
+})
+eq(fv, 1.5, "свои продажи учитываются")
+eq(fw, 0, "свои новые лоты не считаются конкурентами")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -207,6 +207,11 @@ local function detailLines(r)
     (r.money and r.cap and r.cap > 0 and r.cap < r.money) and (" (лимит трат; у персонажа " .. M(r.money) .. ")")
     or (r.money and " (всё золото персонажа)" or "")))
   if r.avail then add(string.format("Обычно на аукционе висит ~%d шт (по истории Auctionator)", r.avail)) end
+  if r.ownQty > 0 then
+    add(string.format("|cff66ccffВаши лоты на аукционе: %d шт%s.|r Их не выкупаем, они продаются вместе с выкупленными по выбранной цене. " ..
+      "Их стоимость: %s за шт (%s).", r.ownQty, r.ownMin and (", от " .. M(r.ownMin)) or "", M(r.ownCost),
+      r.ownCostManual and "из настроек" or "сколько выручили бы по обычной цене; свою можно задать в «Настройках»"))
+  end
 
   if r.s then
     local s, l, v = r.s, r.l, r.v
@@ -218,6 +223,10 @@ local function detailLines(r)
     end
     add("")
     add(string.format("Выкупить сейчас: %d шт дешевле %s на %s (средняя %s)", s.qty, M(r.sell), M(s.cost), M(s.avgBuy)))
+    if s.ownQty > 0 then
+      add(string.format("Продавать всего: %d шт (%d выкупленных + %d ваших)%s", s.sellQty, s.qty, s.ownQty,
+        (r.ownMin and r.ownMin ~= r.sell) and (" — переставьте свои лоты на " .. M(r.sell)) or ""))
+    end
     add(string.format("Депозит за выставление: %s (вернётся при продаже)", M(s.deposit)))
     if s.equalQty > 0 then
       add(string.format("По этой же цене уже висит %d шт конкурентов — они продаются наравне с вами", s.equalQty))
@@ -443,6 +452,7 @@ local function BuildSettings(parent)
   reset:SetPoint("TOPLEFT", 448, -104)
 
   Label(p, "Без скана (ручной режим)", 0, -140, "GameFontNormal")
+  field("ownCost", "Мои лоты стоят мне", 362, -162, 100, "Во сколько вам обошлась одна штука, которую вы уже выставили. Пусто — сколько вы выручили бы по обычной цене.", money, M)
   field("manualQty", "Купить шт", 0, -162, 80, "Сколько штук купить, если аукцион не сканировали.", num, fmt)
   field("manualBuyPrice", "по цене", 110, -162, 100, "Цена закупки за штуку. Пусто — мин. цена Auctionator.", money, M)
   local clear = Button(p, "Забыть скан", 120, function()

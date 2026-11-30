@@ -123,29 +123,40 @@ function Data.IsAuctionOpen()
 end
 
 local function finishCommodity(itemID)
-  local lots = {}
+  local lots = { ownQty = 0 }
   local n = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
     if r and r.unitPrice and r.quantity then
       -- свои лоты не выкупаем
-      local q = r.quantity - (r.numOwnerItems or 0)
+      local mine = r.numOwnerItems or 0
+      local q = r.quantity - mine
       if q > 0 then lots[#lots + 1] = { price = r.unitPrice, qty = q } end
+      if mine > 0 then
+        lots.ownQty = lots.ownQty + mine
+        lots.ownMin = math.min(lots.ownMin or r.unitPrice, r.unitPrice)
+      end
     end
   end
   return lots
 end
 
 local function finishItem(itemKey)
-  local lots = {}
+  local lots = { ownQty = 0 }
   local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    if r and r.buyoutAmount and not r.containsOwnerItem then
+    if r and r.buyoutAmount then
       local q = r.quantity or 1
       if q < 1 then q = 1 end
       -- buyoutAmount у предметов (не товаров) — цена всего лота
-      lots[#lots + 1] = { price = math.floor(r.buyoutAmount / q + 0.5), qty = q }
+      local unit = math.floor(r.buyoutAmount / q + 0.5)
+      if r.containsOwnerItem then
+        lots.ownQty = lots.ownQty + q
+        lots.ownMin = math.min(lots.ownMin or unit, unit)
+      else
+        lots[#lots + 1] = { price = unit, qty = q }
+      end
     end
   end
   return lots
@@ -240,7 +251,7 @@ function Data.RecordScan(itemID, lots)
   -- снимки чаще раза в 5 минут не сохраняем: для оценки продаж нужен промежуток
   local now = time()
   if #list > 0 and now - (list[#list].t or 0) < 300 then return end
-  list[#list + 1] = { t = now, levels = levels }
+  list[#list + 1] = { t = now, levels = levels, own = lots.ownQty or 0 }
   while #list > MAX_SNAPS do table.remove(list, 1) end
   PerekupDB.snaps[key] = list
 end

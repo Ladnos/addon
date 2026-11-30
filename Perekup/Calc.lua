@@ -81,12 +81,21 @@ function Calc.Scenario(opts)
     end
   end
 
-  local net = Calc.NetRevenue(sell, qty, cut)
-  local fee = sell * qty - net
+  -- свои штуки уже на аукционе: не выкупаем, но продаём вместе с выкупленными.
+  -- Их стоимость (ownCost за шт) — сколько они стоят вам: по умолчанию 0, Model передаёт рыночную оценку.
+  local own = opts.ownQty or 0
+  local ownValue = own * (opts.ownCost or 0)
+  local sellQty = qty + own
+  local net = Calc.NetRevenue(sell, sellQty, cut)
+  local fee = sell * sellQty - net
   local deposit = depositPerUnit * qty
-  local profit = net - cost
+  local profit = net - cost - ownValue
+  local base = cost + ownValue
   return {
     qty = qty,
+    ownQty = own,
+    ownValue = ownValue,
+    sellQty = sellQty,
     cost = cost,
     avgBuy = qty > 0 and floor(cost / qty + 0.5) or 0,
     maxBuy = lastBought or 0,
@@ -94,13 +103,13 @@ function Calc.Scenario(opts)
     sellSource = sellSource,
     nextPrice = nextPrice,
     remainingQty = remainingQty,
-    gross = sell * qty,
+    gross = sell * sellQty,
     fee = fee,
     net = net,
     deposit = deposit,
     investment = cost + deposit,          -- сколько золота нужно на руках
     profit = profit,
-    roi = cost > 0 and profit / cost or 0,
+    roi = base > 0 and profit / base or 0,
     breakEven = Calc.BreakEven(cost, qty, cut),
     -- если не продастся и лот сгорит, депозит пропадает
     lossIfExpired = deposit,
@@ -114,7 +123,7 @@ function Calc.ForPrice(levels, P, opts)
   opts = opts or {}
   local s = Calc.Scenario({
     levels = levels, buyUpTo = P - 1, sell = P,
-    cut = opts.cut, depositPerUnit = opts.depositPerUnit,
+    cut = opts.cut, depositPerUnit = opts.depositPerUnit, ownQty = opts.ownQty, ownCost = opts.ownCost,
   })
   local equal, above, nextAbove = 0, 0, nil
   for _, lv in ipairs(levels) do
@@ -144,6 +153,8 @@ function Calc.AllScenarios(levels, opts)
       sell = opts.sell,
       cut = opts.cut,
       depositPerUnit = opts.depositPerUnit,
+      ownQty = opts.ownQty,
+      ownCost = opts.ownCost,
     })
     s.level = i
     s.affordable = not opts.budget or opts.budget <= 0 or s.investment <= opts.budget
@@ -185,7 +196,9 @@ end
 --    depositPerUnit, horizonDays (H, по умолчанию 7), cut.
 function Calc.Liquidity(s, p)
   local V0 = tonumber(p.salesPerDay)
-  if not V0 or V0 <= 0 or s.qty <= 0 or s.sellSource == "none" then return nil end
+  local Q = s.sellQty or s.qty
+  local ownValue = s.ownValue or 0
+  if not V0 or V0 <= 0 or Q <= 0 or s.sellSource == "none" then return nil end
   local cut = p.cut or 0.05
   local P0 = p.refPrice
   local e = p.elasticity or 1
@@ -206,13 +219,13 @@ function Calc.Liquidity(s, p)
     -- что будет, если всё же держать цену H дней и потом слить
     local defend = W * H
     local sold = V * H
-    local left = s.qty + defend - sold
+    local left = Q + defend - sold
     r.stressProfit = Calc.NetRevenue(S, floor(sold), cut) + Calc.NetRevenue(dumpPrice, floor(left), cut)
-      - s.cost - floor(defend * inflowPrice) - floor(dep * sold * H / (2 * d))
+      - s.cost - ownValue - floor(defend * inflowPrice) - floor(dep * sold * H / (2 * d))
     return r
   end
 
-  local T = s.qty / (V - W)
+  local T = Q / (V - W)
   local defendUnits = W * T
   local sold = V * T
   r.days = T
@@ -220,20 +233,20 @@ function Calc.Liquidity(s, p)
   r.defendCost = floor(defendUnits * inflowPrice + 0.5)
   r.lostDeposit = floor(dep * sold * T / (2 * d) + 0.5)
   r.revenue = Calc.NetRevenue(S, floor(sold + 0.5), cut)
-  r.profit = r.revenue - s.cost - r.defendCost - r.lostDeposit
+  r.profit = r.revenue - s.cost - ownValue - r.defendCost - r.lostDeposit
   r.profitPerDay = T > 0 and r.profit / T or r.profit
   r.peakCapital = s.investment + r.defendCost
-  r.roi = r.peakCapital > 0 and r.profit / r.peakCapital or 0
+  r.roi = (r.peakCapital + ownValue) > 0 and r.profit / (r.peakCapital + ownValue) or 0
 
   -- стресс: на день H (если не успели) сдаёмся и сливаем остаток по P0
   local h = math.min(T, H)
   local soldH = V * h
   local defendH = W * h
-  local leftH = s.qty + defendH - soldH
+  local leftH = Q + defendH - soldH
   r.stressProfit = Calc.NetRevenue(S, floor(soldH + 0.5), cut) + Calc.NetRevenue(dumpPrice, floor(leftH + 0.5), cut)
-    - s.cost - floor(defendH * inflowPrice + 0.5) - floor(dep * soldH * h / (2 * d) + 0.5)
+    - s.cost - ownValue - floor(defendH * inflowPrice + 0.5) - floor(dep * soldH * h / (2 * d) + 0.5)
   -- мгновенный обвал: сразу сливаем всё по P0
-  r.crashProfit = Calc.NetRevenue(dumpPrice, s.qty, cut) - s.cost
+  r.crashProfit = Calc.NetRevenue(dumpPrice, Q, cut) - s.cost - ownValue
   return r
 end
 
@@ -258,7 +271,9 @@ function Calc.EstimateFlow(snaps)
       end
       local selfBuyout = dt < 3600 and totalA > 0 and down > 0.4 * totalA
       if not selfBuyout then
-        sold, added, seconds = sold + down, added + up, seconds + dt
+        -- ваши проданные штуки — тоже продажи рынка; ваши новые лоты — не конкуренты
+        local ownDown = math.max(0, (a.own or 0) - (b.own or 0))
+        sold, added, seconds = sold + down + ownDown, added + up, seconds + dt
       end
     end
   end
@@ -335,7 +350,7 @@ function Calc.Verdict(s, l, opts)
 
   v.maxHoldPrice = Calc.MaxHoldPrice(opts.salesPerDay, opts.inflowPerDay, opts.refPrice, opts.elasticity)
 
-  if s.qty == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
+  if s.qty == 0 and (s.ownQty or 0) == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
   if l and opts.inflowUnknown then
     risky = true
     why("неизвестно, сколько лотов выставляют конкуренты: удержание посчитано без них")
@@ -418,8 +433,9 @@ function Calc.SuggestPrice(levels, o)
   local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
   local best
   for _, P in ipairs(cands) do
-    local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget })
-    if sc.qty > 0 then
+    local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget,
+      ownQty = o.ownQty, ownCost = o.ownCost })
+    if sc.qty > 0 or (sc.ownQty or 0) > 0 then
       local l = Calc.Liquidity(sc, lp)
       local v = Calc.Verdict(sc, l, vp)
       local profit = (l and not l.fails) and l.profit or sc.profit

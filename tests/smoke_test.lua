@@ -141,4 +141,12 @@ local found = false
 for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then found = true; l.onClick() end end
 assert(found, "строки идей не кликаются")
 assert(ns.Model.state.itemID == 4306, "клик по идее не выбрал товар")
+-- свои лоты видны в расчёте
+local ownSeen = false
+results[3].numOwnerItems = 5
+ns.Model.SetItem(2589, LINK)
+for _, f in ipairs(handlers.COMMODITY_SEARCH_RESULTS_UPDATED) do f.scripts.OnEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", 2589) end
+ns.UI.ShowTab("details")
+for _, l in ipairs(captured) do if type(l) == "string" and l:find("Ваши лоты") then ownSeen = true end end
+assert(ns.Model.state.ownQty == 5 and ownSeen, "свои лоты не учтены")
 print("SMOKE OK")

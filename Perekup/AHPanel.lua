@@ -88,7 +88,8 @@ function AHPanel.Refresh()
     panel.lines[2]:SetText("Удержание: " .. (r.v.dailyDefend and (M(r.v.dailyDefend) .. "/день") or "—"))
     panel.lines[3]:SetText("Прибыль: " .. ((r.l and r.l.fails) and "—" or M(r.profit)) ..
       (r.days and string.format(" за %.1f дн.", r.days) or ""))
-    panel.lines[4]:SetText("Нужно всего: " .. M(r.v.cashNeeded or r.s.investment))
+    panel.lines[4]:SetText("Нужно всего: " .. M(r.v.cashNeeded or r.s.investment) ..
+      (r.ownQty > 0 and string.format(" · ваших %d шт", r.ownQty) or ""))
   else
     panel.price:SetText("")
   end
