@@ -26,7 +26,11 @@ G.CreateFrame = function(_, name) local o = obj(); if name then G[name] = o end;
 G.UIParent = obj(); G.UISpecialFrames = {}; G.tinsert = table.insert
 G.GameTooltip = obj()
 G.time = os.time; G.date = os.date
-G.hooksecurefunc = function() end
+G.hooksecurefunc = function(tbl, name, fn)
+  if type(tbl) == "string" then tbl, name, fn = G, tbl, name end
+  local orig = tbl[name]
+  tbl[name] = function(...) local r = { orig(...) }; fn(...); return unpack(r) end
+end
 G.ChatEdit_InsertLink = function() end
 G.SlashCmdList = {}
 G.C_Timer = { After = function(_, f) f() end }
@@ -52,6 +56,8 @@ G.C_AuctionHouse = {
   GetNumCommoditySearchResults = function() return #results end,
   GetCommoditySearchResultInfo = function(_, i) return results[i] end,
   CalculateCommodityDeposit = function(_, d, q) return 3 * q end,
+  StartCommoditiesPurchase = function() end, ConfirmCommoditiesPurchase = function() end,
+  PlaceBid = function() end, PostCommodity = function() end, PostItem = function() end,
 }
 G.Auctionator = {
   API = { v1 = {
@@ -66,10 +72,11 @@ G.AuctionHouseFrame = obj(); G.AuctionHouseFrame:Show()
 G.unpack = unpack
 
 local ns = {}
-for _, f in ipairs({ "Calc", "Data", "Model", "Ideas", "UI", "AHPanel", "Perekup" }) do
+for _, f in ipairs({ "Calc", "Data", "Model", "Ideas", "Ledger", "UI", "AHPanel", "Perekup" }) do
   assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns)
 end
 for _, f in ipairs(handlers.ADDON_LOADED) do f.scripts.OnEvent(f, "ADDON_LOADED", "Perekup") end
+for _, f in ipairs(handlers.PLAYER_LOGIN) do f.scripts.OnEvent(f, "PLAYER_LOGIN") end
 for _, f in ipairs(handlers.AUCTION_HOUSE_SHOW) do f.scripts.OnEvent(f, "AUCTION_HOUSE_SHOW") end
 
 -- собрать весь выведенный текст
@@ -149,4 +156,24 @@ for _, f in ipairs(handlers.COMMODITY_SEARCH_RESULTS_UPDATED) do f.scripts.OnEve
 ns.UI.ShowTab("details")
 for _, l in ipairs(captured) do if type(l) == "string" and l:find("Ваши лоты") then ownSeen = true end end
 assert(ns.Model.state.ownQty == 5 and ownSeen, "свои лоты не учтены")
+-- учёт дохода: покупка открытого товара, депозит, продажа с почты
+local function fire(e, ...) for _, f in ipairs(handlers[e]) do f.scripts.OnEvent(f, e, ...) end end
+ns.Model.SetItem(2589, LINK)
+G.C_AuctionHouse.StartCommoditiesPurchase(2589, 40)
+fire("COMMODITY_PRICE_UPDATED", 500, 20000)
+G.C_AuctionHouse.ConfirmCommoditiesPurchase(2589, 40)
+fire("COMMODITY_PURCHASE_SUCCEEDED")
+assert(ns.Ledger.IsTracked(2589), "товар не стал отслеживаемым")
+G.C_Item.GetItemID = function() return 2589 end
+G.C_AuctionHouse.PostCommodity({}, 2, 40, 900)
+G.GetInboxNumItems = function() return 2 end
+G.GetInboxInvoiceInfo = function(i) return "seller", "Item 2589", "Buyer", 9000, 9000, 60, 450, 0, 0, 10 end
+fire("MAIL_INBOX_UPDATE")
+fire("MAIL_INBOX_UPDATE")   -- повторное событие не дублирует продажи
+local sum = ns.Ledger.Summary()
+assert(sum.total.spent == 20000 and sum.total.bought == 40, "покупка не записана")
+assert(sum.total.deposits == 120, "депозит не записан")
+assert(sum.total.sold == 20 and sum.total.income == 2 * (9000 - 450 + 60), "продажи записаны неверно: " .. sum.total.sold)
+ns.UI.ShowTab("ledger")
+for _, l in ipairs(captured) do if type(l) == "string" then print(l) else print(table.concat(l.cols, " | ")) end end
 print("SMOKE OK")

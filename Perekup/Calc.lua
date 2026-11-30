@@ -518,6 +518,53 @@ function Calc.RankIdeas(ideas)
   return ideas
 end
 
+-- ---------- учёт дохода ----------
+-- entries: { {t=, kind="buy"|"deposit"|"sale", itemID=, name=, qty=, amount=}, ... }, amount всегда >= 0.
+-- buy — потрачено на выкуп, deposit — уплачен депозит при выставлении,
+-- sale — получено с почты за продажу (выручка минус комиссия плюс возвращённый депозит).
+-- Возвращает { items = { [itemID] = {...} }, order = {...}, total = {...} } за период с since (или за всё время).
+function Calc.LedgerSummary(entries, since)
+  local items, order = {}, {}
+  local total = { spent = 0, income = 0, deposits = 0, profit = 0, bought = 0, sold = 0 }
+  for _, e in ipairs(entries or {}) do
+    if not since or (e.t or 0) >= since then
+      local it = items[e.itemID]
+      if not it then
+        it = { itemID = e.itemID, name = e.name, bought = 0, spent = 0, sold = 0, income = 0, deposits = 0 }
+        items[e.itemID] = it
+        order[#order + 1] = it
+      end
+      it.name = it.name or e.name
+      local amount, qty = e.amount or 0, e.qty or 0
+      if e.kind == "buy" then
+        it.bought, it.spent = it.bought + qty, it.spent + amount
+        total.bought, total.spent = total.bought + qty, total.spent + amount
+      elseif e.kind == "deposit" then
+        it.deposits = it.deposits + amount
+        total.deposits = total.deposits + amount
+      elseif e.kind == "sale" then
+        it.sold, it.income = it.sold + qty, it.income + amount
+        total.sold, total.income = total.sold + qty, total.income + amount
+      end
+    end
+  end
+  total.realized, total.stockValue = 0, 0
+  for _, it in ipairs(order) do
+    it.profit = it.income - it.spent - it.deposits          -- деньги: пришло минус ушло
+    it.stock = math.max(0, it.bought - it.sold)
+    it.avgBuy = it.bought > 0 and floor(it.spent / it.bought + 0.5) or 0
+    -- прибыль по проданному: выручка минус закупка проданных штук (по средней) минус депозиты
+    local soldCost = it.bought > 0 and math.min(it.sold, it.bought) * it.avgBuy or 0
+    it.realized = it.income - soldCost - it.deposits
+    it.stockValue = it.stock * it.avgBuy
+    total.realized = total.realized + it.realized
+    total.stockValue = total.stockValue + it.stockValue
+  end
+  total.profit = total.income - total.spent - total.deposits
+  table.sort(order, function(a, b) return a.realized > b.realized end)
+  return { items = items, order = order, total = total }
+end
+
 -- Медиана списка чисел.
 function Calc.Median(values)
   local t = {}

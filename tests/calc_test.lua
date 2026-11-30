@@ -216,5 +216,21 @@ local fv, fw = Calc.EstimateFlow({
 eq(fv, 1.5, "свои продажи учитываются")
 eq(fw, 0, "свои новые лоты не считаются конкурентами")
 
+-- учёт дохода
+local led = Calc.LedgerSummary({
+  { t = 100, kind = "buy", itemID = 1, name = "A", qty = 10, amount = 100*G },
+  { t = 110, kind = "deposit", itemID = 1, qty = 10, amount = 2*G },
+  { t = 200, kind = "sale", itemID = 1, qty = 6, amount = 90*G },
+  { t = 300, kind = "buy", itemID = 2, name = "B", qty = 1, amount = 5*G },
+})
+eq(led.items[1].profit, 90*G - 100*G - 2*G, "прибыль по товару")
+eq(led.items[1].stock, 4, "остаток в запасе")
+eq(led.items[1].avgBuy, 10*G, "средняя закупка")
+eq(led.total.profit, 90*G - 105*G - 2*G, "итог")
+eq(led.items[1].realized, 90*G - 6*10*G - 2*G, "прибыль по проданному")
+eq(led.items[1].stockValue, 4*10*G, "деньги в запасе")
+eq(led.order[1].itemID, 1, "сортировка по прибыли по проданному")
+eq(Calc.LedgerSummary({ { t = 1, kind = "sale", itemID = 1, qty = 1, amount = G } }, 10).total.income, 0, "фильтр по периоду")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

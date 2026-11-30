@@ -151,6 +151,10 @@ local function finishItem(itemKey)
       if q < 1 then q = 1 end
       -- buyoutAmount у предметов (не товаров) — цена всего лота
       local unit = math.floor(r.buyoutAmount / q + 0.5)
+      if r.auctionID then
+        Data.auctionIndex = Data.auctionIndex or {}
+        Data.auctionIndex[r.auctionID] = { itemID = itemKey.itemID, qty = q }
+      end
       if r.containsOwnerItem then
         lots.ownQty = lots.ownQty + q
         lots.ownMin = math.min(lots.ownMin or unit, unit)

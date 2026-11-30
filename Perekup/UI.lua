@@ -8,6 +8,7 @@ local M = Calc.FormatMoney
 local state = Model.state
 local frame
 local activeTab = "details"
+local ledgerDays = 7
 
 local function db() return PerekupDB end
 local function pct(x) return string.format("%.0f%%", (x or 0) * 100) end
@@ -332,6 +333,44 @@ local function ideaLines()
   return lines
 end
 
+local LEDGER_X = { 0, 170, 236, 316, 382, 462, 546 }
+
+local function ledgerLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  local sum = ns.Ledger.Summary(ledgerDays or nil)
+  local t = sum.total
+  local period = ({ [1] = "за сутки", [7] = "за 7 дней", [30] = "за 30 дней" })[ledgerDays] or "за всё время"
+  add(string.format("|cffffd100Прибыль по проданному %s:|r %s%s|r", period,
+    t.realized >= 0 and "|cff33ff33" or "|cffff6666", M(t.realized)))
+  add(string.format("Потрачено на выкуп %s (%d шт), депозиты %s, получено с продаж %s (%d шт)",
+    M(t.spent), t.bought, M(t.deposits), M(t.income), t.sold))
+  add(string.format("Ещё не продано: %d шт на %s по закупке. Деньги сейчас: %s",
+    t.bought - t.sold > 0 and (t.bought - t.sold) or 0, M(t.stockValue), M(t.profit)))
+  add("")
+  if #sum.order == 0 then
+    add("Пока пусто. Аддон записывает покупки товара, открытого в окне Перекупа, и всё по отслеживаемым товарам: " ..
+      "выкуп, депозиты при выставлении и продажи. Продажи записываются, когда вы открываете почту с письмами «Аукцион: продано».")
+  else
+    add({ color = "|cffffd100", x = LEDGER_X, cols = { "Товар", "Куплено", "Потрачено", "Продано", "Получено", "В запасе", "Прибыль" } })
+    for _, it in ipairs(sum.order) do
+      add({ color = it.realized >= 0 and "|cffffffff" or "|cffff8888", x = LEDGER_X, cols = {
+        it.name or ("item:" .. it.itemID), tostring(it.bought), M(it.spent), tostring(it.sold), M(it.income),
+        it.stock .. " шт", M(it.realized),
+      },
+        tooltip = string.format("Средняя закупка %s, депозиты %s. В запасе на %s. Клик — открыть товар.",
+          M(it.avgBuy), M(it.deposits), M(it.stockValue)),
+        onClick = function() activeTab = "details"; UI.SetItem(tostring(it.itemID)) end,
+      })
+    end
+  end
+  add("")
+  add("|cffaaaaaaПрибыль по проданному = получено с почты − закупка проданных штук по средней цене − депозиты. " ..
+    "«Деньги сейчас» = получено − всё потраченное: станет плюсом, когда распродадите запас. " ..
+    "Продажи записываются, когда вы открываете почту в игре.|r")
+  return lines
+end
+
 -- ---------- обновление окна ----------
 
 local function setKpi(i, label, value)
@@ -405,8 +444,19 @@ function UI.Refresh()
     UI.Render(r.status == "ok" and variantLines(r) or { "Здесь появятся варианты цены после скана." })
   elseif activeTab == "ideas" then
     UI.Render(ideaLines())
+  elseif activeTab == "ledger" then
+    UI.Render(ledgerLines())
   end
   frame.ideasBtn:SetShown(activeTab == "ideas")
+  frame.ledgerBar:SetShown(activeTab == "ledger")
+  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas")
+  if activeTab == "ledger" then
+    for _, b in ipairs(frame.periodBtns) do
+      if b.days == ledgerDays then b:LockHighlight() else b:UnlockHighlight() end
+    end
+    frame.trackBtn:SetEnabled(state.itemID ~= nil)
+    frame.trackBtn:SetText(ns.Ledger.IsTracked(state.itemID) and "Не отслеживать товар" or "Отслеживать товар")
+  end
 
   local src = ({ scan = "Скан", auction = "Данные аукциона", manual = "Ручной режим" })[r.lotsSource or ""]
   UI.Status(src and r.scanTime and (src .. " от " .. date("%H:%M:%S", r.scanTime)) or (src or ""))
@@ -580,7 +630,8 @@ local function Build()
 
   -- вкладки
   f.tabs = {}
-  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты цены" }, { "ideas", "Идеи" }, { "settings", "Настройки" } }
+  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты цены" }, { "ideas", "Идеи" },
+    { "ledger", "Доход" }, { "settings", "Настройки" } }
   for i, t in ipairs(tabDefs) do
     local b = Button(f, t[2], 120, function() activeTab = t[1]; UI.Refresh() end)
     b:SetPoint("TOPLEFT", 14 + (i - 1) * 124, -220)
@@ -596,7 +647,23 @@ local function Build()
   scroll:SetScrollChild(child)
   f.scroll, f.scrollChild, f.pool, f.rowPool = scroll, child, {}, {}
   f.ideasBtn = Button(f, "Найти идеи", 120, function() ns.Ideas.Run() end)
-  f.ideasBtn:SetPoint("TOPRIGHT", -16, -220)
+  f.ideasBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+  -- панель вкладки «Доход»: период и отслеживание текущего товара
+  f.ledgerBar = CreateFrame("Frame", nil, f)
+  f.ledgerBar:SetSize(440, 22)
+  f.ledgerBar:SetPoint("BOTTOMRIGHT", -14, 6)
+  local periods = { { 1, "День" }, { 7, "Неделя" }, { 30, "Месяц" }, { false, "Всё" } }
+  f.periodBtns = {}
+  for i, pdef in ipairs(periods) do
+    local b = Button(f.ledgerBar, pdef[2], 64, function() ledgerDays = pdef[1]; UI.Refresh() end)
+    b:SetPoint("LEFT", (i - 1) * 66, 0)
+    b.days = pdef[1]
+    f.periodBtns[i] = b
+  end
+  f.trackBtn = Button(f.ledgerBar, "Отслеживать товар", 170, function()
+    if state.itemID then ns.Ledger.Track(state.itemID, not ns.Ledger.IsTracked(state.itemID)) end
+  end)
+  f.trackBtn:SetPoint("RIGHT", 0, 0)
   f.settings = BuildSettings(f)
 
   f.status = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
