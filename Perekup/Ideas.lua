@@ -14,7 +14,7 @@ local function finish(found)
   for i = 1, math.min(KEEP, #found) do list[i] = found[i] end
   Ideas.list, Ideas.running, Ideas.time = list, false, time()
   local good = 0
-  for _, it in ipairs(list) do if it.verdict == "go" then good = good + 1 end end
+  for _, it in ipairs(list) do if it.verdict == "go" or it.verdict == "check" then good = good + 1 end end
   print(string.format("|cff33ff99Перекуп:|r проверено %d товаров, перспективных: %d. Список: /pk ideas", Ideas.checked, good))
   if ns.UI then ns.UI.Refresh() end
 end
@@ -33,6 +33,13 @@ function Ideas.Run()
     local stop = math.min(i + BATCH, #ids)
     for k = i + 1, stop do
       local id = ids[k]
+      -- если товар уже сканировали несколько раз, считаем по сканам — как в подробном расчёте
+      local snaps = Data.Snapshots(id)
+      opts.flow = nil
+      if #snaps >= 2 then
+        local V, W, _, below, match = Calc.EstimateFlow(snaps)
+        if V then opts.flow = { V = V, W = W, inflowAt = below, match = match } end
+      end
       local ok, idea = pcall(Calc.Idea, Data.AuctionatorDays(id), opts)
       if ok and idea and idea.profit > 0 and idea.verdict ~= "no" then
         idea.itemID = id
@@ -45,6 +52,17 @@ function Ideas.Run()
     if i < #ids then C_Timer.After(0.05, step) else finish(found) end
   end
   step()
+end
+
+-- После скана товара в подробном расчёте: запомнить настоящий вердикт в строке «Идей».
+function Ideas.Checked(r)
+  if not (r and r.itemID and r.v and (r.lotsSource == "scan" or r.lotsSource == "auction")) then return end
+  for _, it in ipairs(Ideas.list) do
+    if it.itemID == r.itemID then
+      it.checked = { verdict = r.v.code, profit = r.profit, price = r.sell, time = r.scanTime }
+      return
+    end
+  end
 end
 
 -- автозапуск после полного скана Auctionator

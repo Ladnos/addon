@@ -272,5 +272,69 @@ local sF = Calc.SuggestPrice(lvX, { cut = 0.05, liq = { salesPerDay = 1, refPric
 eq(sF and sF.noGood, true, "наименее убыточная цена вместо пустоты")
 eq(type(sF.profit), "number", "у неё есть прибыль/убыток")
 
+
+-- конкуренты встают ровно по нашей цене
+local snapsM = {
+  { t = 0, levels = { [105] = 20 }, own = 10, ownMin = 104 },
+  { t = 86400, levels = { [104] = 6, [105] = 20 }, own = 4, ownMin = 104 },
+}
+local _, _, _, _, match = Calc.EstimateFlow(snapsM)
+eq(match, 6, "6 чужих лотов в день по нашей цене")
+local snapsN = {
+  { t = 0, levels = { [100] = 5, [110] = 3 } },
+  { t = 43200, levels = { [100] = 7, [110] = 3 } },
+}
+local _, _, _, _, match2 = Calc.EstimateFlow(snapsN)
+eq(match2, 4, "без своих лотов — по самой низкой цене")
+local sM = Calc.ForPrice(Calc.Levels({ { price = 90, qty = 20 } }), 100, { cut = 0.05 })
+local l0 = Calc.Liquidity(sM, { salesPerDay = 10, refPrice = 100, elasticity = 0, inflowPerDay = 0 })
+local lM = Calc.Liquidity(sM, { salesPerDay = 10, refPrice = 100, elasticity = 0, inflowPerDay = 0, matchPerDay = 5 })
+eq(l0.days, 2, "без конкурентов 20 шт за 2 дня")
+eq(lM.days, 4, "с 5 шт/день по нашей цене — 4 дня")
+eq(lM.ownSalesPerDay, 5, "нам достаётся половина покупателей")
+eq(lM.matchSold, 20, "конкуренты продали 20")
+eq(lM.revenue, l0.revenue, "свои 20 шт всё равно проданы")
+local vM = Calc.Verdict(sM, lM, { salesPerDay = 10, inflowPerDay = 0, refPrice = 100, elasticity = 0, matchPerDay = 5 })
+eq(vM.code, "risky", "много конкурентов по нашей цене — рискованно")
+local lMf = Calc.Liquidity(sM, { salesPerDay = 10, refPrice = 100, elasticity = 0, inflowPerDay = 4, matchPerDay = 6 })
+eq(lMf.fails, true, "откуп + встающие рядом >= продаж — не удержать")
+eq(lMf.matchFails, true, "причина — встающие по нашей цене")
+local vMf = Calc.Verdict(sM, lMf, { salesPerDay = 10, inflowPerDay = 4, refPrice = 100, elasticity = 0, matchPerDay = 6 })
+eq(vMf.code, "no", "вердикт нет")
+local lMb = Calc.Liquidity(sM, { salesPerDay = 10, refPrice = 100, elasticity = 0, inflowPerDay = 0, matchPerDay = 5, buyEqual = true })
+eq(lMb.inflowPerDay, 5, "с выкупом по своей цене они идут в откуп")
+eq(lMb.matchPerDay, 0, "и не делят покупателей")
+eq(Calc.MaxHoldPrice(10, 5, 100, 1), 200, "предел удержания")
+
+-- фильтры идей
+local base = { cut = 0.05, budget = 1000*G, horizonDays = 14 }
+local function with(extra) local t = {} for k, v in pairs(base) do t[k] = v end for k, v in pairs(extra) do t[k] = v end return t end
+local ideaA = Calc.Idea(hist, base)
+eq(ideaA ~= nil, true, "идея без фильтров есть")
+eq(type(ideaA.roi), "number", "у идеи есть ROI")
+eq(Calc.Idea(hist, with({ minProfit = ideaA.profit + 1 })), nil, "фильтр по прибыли")
+eq(Calc.Idea(hist, with({ maxCost = ideaA.cost - 1 })) , nil, "фильтр по вложению")
+eq(Calc.Idea(hist, with({ minSales = ideaA.salesPerDay + 1 })), nil, "фильтр по продажам")
+eq(Calc.Idea(hist, with({ minQty = ideaA.qty + 1 })), nil, "фильтр по количеству")
+eq(Calc.Idea(hist, with({ minProfit = ideaA.profit - 1, maxCost = ideaA.cost + 1 })) ~= nil, true, "мягкие фильтры пропускают")
+if ideaA.sellDays then eq(Calc.Idea(hist, with({ maxDays = ideaA.sellDays / 2 })), nil, "фильтр по сроку") end
+if ideaA.rawVerdict ~= "go" then eq(Calc.Idea(hist, with({ onlyGo = true })), nil, "только стоит") end
+eq(ideaA.rough, true, "без сканов идея грубая")
+eq(ideaA.verdict ~= "go", true, "без сканов не ставим «стоит»")
+eq(ideaA.price <= 10*G, true, "цена не выше той, что была за историю")
+-- со сканами: тот же движок, конкуренты по цене видны
+local ideaS = Calc.Idea(hist, with({ flow = { V = 10, W = 0, match = 0, inflowAt = function() return 0 end } }))
+eq(ideaS and ideaS.rough, false, "со сканами идея точная")
+eq(ideaS and ideaS.verdict, "go", "со сканами может быть «стоит»")
+eq(Calc.Idea(hist, with({ flow = { V = 10, W = 0, match = 12, inflowAt = function() return 0 end } })), nil,
+  "все встают по цене — идеи нет")
+-- лоты по самой низкой цене не считаются «дешевле P»
+local _, _, _, belowN, matchN = Calc.EstimateFlow({
+  { t = 0, levels = { [100] = 5, [110] = 3 } },
+  { t = 86400, levels = { [100] = 9, [105] = 2, [110] = 3 } },
+})
+eq(matchN, 4, "встали по самой низкой цене")
+eq(belowN(110), 2, "дешевле 110 — только лот по 105")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)
