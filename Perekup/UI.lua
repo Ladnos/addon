@@ -197,9 +197,12 @@ local function detailLines(r)
     add(string.format("Продаётся: %.1f шт/день по %s%s", r.V0, M(r.refPrice),
       r.salesSource and (" (" .. r.salesSource .. ")") or ""))
     if r.inflowUnknown then
-      add("|cffffaa00Новые лоты конкурентов: неизвестно.|r Кликните товар на аукционе ещё раз минут через 5–10 (лучше через несколько часов) или сделайте полный скан Auctionator на следующий день.")
+      add("|cffffaa00Новые лоты конкурентов: неизвестно.|r Кликните товар на аукционе ещё раз минут через 5-10 (лучше через несколько часов) или сделайте полный скан Auctionator на следующий день.")
     else
       add(string.format("Конкуренты выставляют: %.1f шт/день%s", r.W, r.inflowSource and (" (" .. r.inflowSource .. ")") or ""))
+      if r.inflowAt and r.sell then
+        add(string.format("  из них дешевле %s (их пришлось бы откупать): %.1f шт/день", M(r.sell), r.inflowAt(r.sell)))
+      end
     end
   else
     add("|cffffaa00Продажи в день неизвестны:|r впишите их в «Настройках» или сканируйте товар несколько раз с перерывом.")
@@ -219,8 +222,8 @@ local function detailLines(r)
     if #v.reasons > 0 or (r.suggested and r.sug) then
       add("")
       add("|cffffd100Почему такой вердикт:|r")
-      for _, reason in ipairs(v.reasons) do add("  • " .. reason) end
-      if r.suggested and r.sug then add("  • цена подобрана: " .. r.sug.reason) end
+      for _, reason in ipairs(v.reasons) do add("  - " .. reason) end
+      if r.suggested and r.sug then add("  - цена подобрана: " .. r.sug.reason) end
     end
     add("")
     add(string.format("Выкупить сейчас: %d шт дешевле %s на %s (средняя %s)", s.qty, M(r.sell), M(s.cost), M(s.avgBuy)))
@@ -230,10 +233,11 @@ local function detailLines(r)
     end
     add(string.format("Депозит за выставление: %s (вернётся при продаже)", M(s.deposit)))
     if s.equalQty > 0 then
-      add(string.format("По этой же цене уже висит %d шт конкурентов — они продаются наравне с вами", s.equalQty))
+      add(string.format("По этой же цене висит %d шт конкурентов: не выкупаем, они делят с вами покупателей, распродажа из-за них дольше. " ..
+        "Забрать их можно, включив в «Настройках» «Выкупать и лоты по моей цене» (минус 5%% комиссии на каждой).", s.equalQty))
     end
     if l and not l.fails then
-      add(string.format("Удержание цены: ~%s в день (≈%.1f шт/день), за %.1f дн. — %s",
+      add(string.format("Удержание цены: ~%s в день (~%.1f шт/день), за %.1f дн. — %s",
         M(v.dailyDefend), l.inflowPerDay, l.days, M(l.defendCost)))
       add(string.format("Продажи по этой цене: ~%.1f шт/день, приход ~%s в день", l.salesPerDay, M(v.dailyIncome)))
       add(string.format("Сгорит депозитов на перевыставлениях: ~%s", M(l.lostDeposit)))
@@ -243,7 +247,7 @@ local function detailLines(r)
     elseif l and l.fails then
       add(string.format("Если всё же держать %d дн. и потом слить остаток: %s", l.horizon, M(l.stressProfit)))
     else
-      add(string.format("Без учёта удержания: выручка %s − комиссия %s, прибыль %s, ROI %s",
+      add(string.format("Без учёта удержания: выручка %s - комиссия %s, прибыль %s, ROI %s",
         M(s.gross), M(s.fee), M(s.profit), pct(s.roi)))
     end
     add(string.format("Безубыточность выкупа: %s за шт", M(s.breakEven)))
@@ -279,7 +283,7 @@ local function variantLines(r)
       add({ color = color, cols = {
         M(s.sell), tostring(s.qty), M(v.cashNeeded or s.investment),
         v.dailyDefend and M(v.dailyDefend) or "—",
-        (l and l.fails) and "—" or M(held and l.profit or s.profit),
+        (l and l.fails) and (M(l.stressProfit) .. "*") or M(held and l.profit or s.profit),
         (l and l.fails) and "—" or pct(held and l.roi or s.roi),
         held and string.format("%.1f", l.days) or "—",
         ({ go = "стоит", risky = "риск", no = "нет", unknown = "?" })[v.code],
@@ -288,6 +292,9 @@ local function variantLines(r)
     end
   end
   if shown == 0 then add("Вариантов нет: на рынке один ценовой уровень.") end
+  add("")
+  add("|cffaaaaaa* цену не удержать (новых лотов дешевле неё приходит не меньше, чем продаётся): прибыль, если держать " ..
+    (PerekupDB.horizon or 7) .. " дн. и слить остаток по обычной цене.|r")
   return lines
 end
 
@@ -299,7 +306,8 @@ local function ideaLines()
   local function add(s) lines[#lines + 1] = s end
   local I = ns.Ideas
   add("|cffaaaaaaГрубая оценка по дневной истории Auctionator: сейчас дешевле обычного, продаётся быстрее, чем выставляется. " ..
-    "Точный расчёт — после клика по строке и скана лотов на аукционе.|r")
+    "Точный расчёт — после клика по строке и скана лотов на аукционе, вердикт там может поменяться. " ..
+    "Товары, которых продаётся меньше 2 шт в день или лежит меньше 3 шт, не показываются.|r")
   if I.running then
     add(string.format("Проверяю базу Auctionator: %d из %d...", I.checked, I.total))
     return lines
@@ -310,7 +318,7 @@ local function ideaLines()
     return lines
   end
   add(string.format("|cffaaaaaaОбновлено в %s, проверено %d товаров.|r", date("%H:%M", I.time), I.checked))
-  add({ color = "|cffffd100", x = IDEA_X, cols = { "Товар", "Сейчас", "Обычно", "Прод./д", "Продавать", "Прибыль≈", "Вердикт" } })
+  add({ color = "|cffffd100", x = IDEA_X, cols = { "Товар", "Сейчас", "Обычно", "Прод./д", "Продавать", "Прибыль~", "Вердикт" } })
   for _, it in ipairs(I.list) do
     local name, link = ((C_Item and C_Item.GetItemInfo) or GetItemInfo)(it.itemID)
     if not name and not requested[it.itemID] and C_Item and C_Item.RequestLoadItemDataByID then
@@ -322,7 +330,7 @@ local function ideaLines()
       name or ("item:" .. it.itemID), M(it.current), M(it.median), string.format("%.1f", it.salesPerDay),
       M(it.price), M(it.profit), ({ go = "стоит", risky = "риск", unknown = "?" })[it.verdict] or "",
     },
-      tooltip = string.format("Сейчас на аукционе ~%d шт, выкуп ≈ %s. Новых лотов ≈ %.1f/день. Клик — открыть подробный расчёт.",
+      tooltip = string.format("Сейчас на аукционе ~%d шт, выкуп ~ %s. Новых лотов ~ %.1f/день. Клик — открыть подробный расчёт.",
         it.qty, M(it.cost), it.inflowPerDay or 0),
       onClick = function()
         activeTab = "details"
@@ -365,8 +373,8 @@ local function ledgerLines()
     end
   end
   add("")
-  add("|cffaaaaaaПрибыль по проданному = получено с почты − закупка проданных штук по средней цене − депозиты. " ..
-    "«Деньги сейчас» = получено − всё потраченное: станет плюсом, когда распродадите запас. " ..
+  add("|cffaaaaaaПрибыль по проданному = получено с почты - закупка проданных штук по средней цене - депозиты. " ..
+    "«Деньги сейчас» = получено - всё потраченное: станет плюсом, когда распродадите запас. " ..
     "Продажи записываются, когда вы открываете почту в игре.|r")
   return lines
 end
@@ -415,21 +423,22 @@ function UI.Refresh()
     frame.verdict:SetText(Model.VerdictText[code])
     frame.verdict:SetTextColor(unpack(Model.VerdictColor[code]))
     frame.priceLine:SetText(string.format("Цена |cffffffff%s|r — %s", M(r.sell),
-      r.suggested and "предложена аддоном" or "ваша"))
+      (r.suggested and r.sug and r.sug.noGood) and "наименее убыточная, выгодной нет"
+      or (r.suggested and "предложена аддоном" or "ваша")))
     frame.reason:SetText(Model.ShortReason(r))
   end
   frame.suggestBtn:SetEnabled(state.manualSell ~= nil)
 
   -- главные цифры
   if r.s then
-    setKpi(1, "Выкупить сейчас", string.format("%d шт · %s", r.s.qty, M(r.s.cost)))
+    setKpi(1, "Выкупить сейчас", string.format("%d шт за %s", r.s.qty, M(r.s.cost)))
     setKpi(2, "Удержание в день", r.v.dailyDefend and M(r.v.dailyDefend) or "—")
     setKpi(3, "Нужно всего", M(r.v.cashNeeded or r.s.investment))
-    setKpi(4, "Прибыль", (r.l and r.l.fails) and "—" or M(r.profit))
-    setKpi(5, "Срок · ROI", r.days and string.format("%.1f дн · %s", r.days, pct(r.roi)) or pct(r.roi))
+    setKpi(4, r.dumped and "Прибыль, если слить" or "Прибыль", M(r.profit))
+    setKpi(5, "Срок и ROI", r.days and string.format("%.1f дн, %s", r.days, pct(r.roi)) or pct(r.roi))
   else
     setKpi(1, "Выкупить сейчас"); setKpi(2, "Удержание в день"); setKpi(3, "Нужно всего")
-    setKpi(4, "Прибыль"); setKpi(5, "Срок · ROI")
+    setKpi(4, "Прибыль"); setKpi(5, "Срок и ROI")
   end
 
   -- вкладки
@@ -525,6 +534,16 @@ local function BuildSettings(parent)
   check("followAuction", "Брать товар, выбранный в окне аукциона", -252)
   check("autoScan", "Сканировать сразу, когда товар выбран в окне Перекупа при открытом аукционе", -276)
   check("ideasAfterScan", "Искать идеи после полного скана Auctionator", -300)
+  Label(p, "Выкуп", 362, -210, "GameFontNormal")
+  local cbE = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
+  cbE:SetSize(24, 24)
+  cbE:SetPoint("TOPLEFT", 362, -228)
+  Label(p, "Выкупать и лоты по моей цене", 390, -234, "GameFontHighlightSmall")
+  cbE.load = function() cbE:SetChecked(db().buyEqual == true) end
+  cbE:SetScript("OnClick", function(self) db().buyEqual = self:GetChecked() and true or false; UI.Refresh() end)
+  Tooltip(cbE, "Выключено: лоты конкурентов ровно по вашей цене не выкупаются, они продаются вместе с вашими и удлиняют распродажу. " ..
+    "Включено: выкупаются, но вы платите за них вашу цену и теряете 5% комиссии при перепродаже.")
+  fields[#fields + 1] = cbE
 
   p.load = function() for _, f in ipairs(fields) do f.load() end end
   p:SetScript("OnShow", p.load)

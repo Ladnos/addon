@@ -201,7 +201,7 @@ eq(so.sellQty, 15, "продаём выкупленные + свои")
 eq(so.ownValue, 45*G, "стоимость своих")
 eq(so.profit, Calc.NetRevenue(12*G, 15, 0.05) - so.cost - 45*G, "прибыль с учётом своих")
 local lo = Calc.Liquidity(so, { salesPerDay = 4, refPrice = 10*G, elasticity = 0, horizonDays = 30 })
-eq(math.floor(lo.days * 100 + 0.5), 375, "свои удлиняют распродажу (15/4)")
+eq(math.floor(lo.days * 100 + 0.5), 475, "свои и чужие по той же цене удлиняют распродажу ((15+4)/4)")
 local onlyOwn = Calc.ForPrice(Calc.Levels({ {price=20*G, qty=3} }), 12*G, { ownQty = 5, ownCost = 9*G })
 eq(Calc.Verdict(onlyOwn, nil, {}).reasons[1] ~= "дешевле этой цены лотов нет — выкупать нечего", true, "только свои — есть что продавать")
 local so2 = Calc.SuggestPrice(Calc.Levels({ {price=20*G, qty=3} }), { cut = 0.05, ownQty = 5, ownCost = 9*G,
@@ -231,6 +231,46 @@ eq(led.items[1].realized, 90*G - 6*10*G - 2*G, "прибыль по продан
 eq(led.items[1].stockValue, 4*10*G, "деньги в запасе")
 eq(led.order[1].itemID, 1, "сортировка по прибыли по проданному")
 eq(Calc.LedgerSummary({ { t = 1, kind = "sale", itemID = 1, qty = 1, amount = G } }, 10).total.income, 0, "фильтр по периоду")
+
+-- лоты конкурентов ровно по нашей цене
+local lvE = Calc.Levels({ {price=10*G, qty=6}, {price=12*G, qty=4}, {price=20*G, qty=10} })
+local sE = Calc.ForPrice(lvE, 12*G, { cut = 0.05 })
+eq(sE.qty, 6, "по нашей цене не выкупаем по умолчанию")
+eq(sE.equalQty, 4, "по нашей цене — конкуренты")
+local lE = Calc.Liquidity(sE, { salesPerDay = 2, refPrice = 12*G, elasticity = 0, horizonDays = 30 })
+eq(lE.days, 5, "их продажи удлиняют нашу распродажу: (6+4)/2")
+eq(lE.revenue, Calc.NetRevenue(12*G, 6, 0.05), "их выручка не наша")
+local sB = Calc.ForPrice(lvE, 12*G, { cut = 0.05, buyEqual = true })
+eq(sB.qty, 10, "с настройкой — выкупаем и по нашей цене")
+eq(sB.equalQty, 0, "после выкупа конкурентов по нашей цене нет")
+
+-- штучные товары не попадают в идеи
+local rare = {}
+for i = 1, 7 do rare[i] = { price = 100*G, available = (i % 2 == 0) and 1 or 2 } end
+eq(Calc.Idea(rare, {}), nil, "штучный дорогой товар отсеян")
+
+-- новые лоты по цене: перевыставления у рынка не мешают держать цену выше
+local snapsP = {
+  { t = 0,     levels = { [100] = 50, [105] = 20 } },
+  { t = 43200, levels = { [100] = 30, [104] = 20, [105] = 20 } },  -- продано 20 по 100, кто-то выставил 20 по 104
+  { t = 86400, levels = { [100] = 10, [104] = 20, [105] = 20, [300] = 5 } },
+}
+local fv2, fw2, _, below = Calc.EstimateFlow(snapsP)
+eq(fv2, 40, "продажи по сканам")
+eq(fw2, 25, "все новые лоты")
+eq(below(104), 0, "дешевле 104 новых нет")
+eq(below(200), 20, "дешевле 200 — только лоты по 104")
+-- удержание с учётом цены новых лотов
+local lvX = Calc.Levels({ { price = 100, qty = 10 }, { price = 104, qty = 20 }, { price = 105, qty = 20 } })
+local sX = Calc.ForPrice(lvX, 104, { cut = 0.05 })
+local lX = Calc.Liquidity(sX, { salesPerDay = 40, refPrice = 100, elasticity = 1, inflowPerDay = 25, inflowAt = below })
+eq(lX.fails, nil, "новые лоты дороже нашей цены не мешают")
+eq(lX.inflowPerDay, 0, "откупать нечего")
+-- если удержать нельзя, всё равно есть цифры
+local sF = Calc.SuggestPrice(lvX, { cut = 0.05, liq = { salesPerDay = 1, refPrice = 100, elasticity = 1, inflowPerDay = 5 },
+  verdict = { salesPerDay = 1, refPrice = 100, elasticity = 1, inflowPerDay = 5 } })
+eq(sF and sF.noGood, true, "наименее убыточная цена вместо пустоты")
+eq(type(sF.profit), "number", "у неё есть прибыль/убыток")
 
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

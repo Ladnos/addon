@@ -333,7 +333,7 @@ end
 -- Продажи: TSM -> ваши сканы -> история Auctionator. Новые лоты: ваши сканы -> история Auctionator.
 -- Возвращает продаж/день, новых лотов/день (nil, если неизвестно), источник продаж, источник новых лотов.
 function Data.SalesEstimate(itemID, link)
-  local snapV, snapW, hours = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
+  local snapV, snapW, hours, snapBelow = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
   local histV, histDays, histW = ns.Calc.SalesFromAvailability(Data.AuctionatorAvailabilitySeries(itemID, link))
   local snapSrc = hours and string.format("по вашим сканам за %.0f ч", hours)
   local histSrc = histDays and string.format("по истории Auctionator за %d дн., нижняя оценка", histDays)
@@ -342,10 +342,10 @@ function Data.SalesEstimate(itemID, link)
   if tsm then V, srcV = tsm, "TSM, регион"
   elseif snapV then V, srcV = snapV, snapSrc
   elseif histV then V, srcV = histV, histSrc end
-  local W, srcW
-  if snapW then W, srcW = snapW, snapSrc
+  local W, srcW, inflowAt
+  if snapW then W, srcW, inflowAt = snapW, snapSrc, snapBelow
   elseif histW then W, srcW = histW, histSrc end
-  return V, W, srcV, srcW
+  return V, W, srcV, srcW, inflowAt
 end
 
 -- ---------- полная база Auctionator (для списка идей) ----------
