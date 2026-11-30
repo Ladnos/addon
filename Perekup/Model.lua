@@ -80,10 +80,13 @@ function Model.Compute()
   for _, lv in ipairs(levels) do r.total = r.total + lv.qty end
 
   -- ликвидность
-  local estV, estW, estSource = Data.SalesEstimate(state.itemID, state.link)
+  local estV, estW, srcV, srcW = Data.SalesEstimate(state.itemID, state.link)
   r.V0 = db.salesPerDay or estV
-  r.W = db.inflowPerDay or estW or 0
-  r.salesSource = db.salesPerDay and "вручную" or estSource
+  r.W = db.inflowPerDay or estW
+  r.inflowUnknown = r.W == nil
+  r.W = r.W or 0
+  r.salesSource = db.salesPerDay and "вручную" or srcV
+  r.inflowSource = db.inflowPerDay and "вручную" or srcW
   r.refPrice = r.median or r.aPrice or levels[1].price
   local _, durDays = Model.Duration()
   local liqParams = {
@@ -93,6 +96,7 @@ function Model.Compute()
   local verdictOpts = {
     budget = r.budget, minRoi = db.minRoi or 0, cut = cut,
     salesPerDay = r.V0, inflowPerDay = r.W, refPrice = r.refPrice, elasticity = db.elasticity or 1,
+    inflowUnknown = r.inflowUnknown,
   }
 
   -- варианты цены (на 1м ниже следующего лота)
@@ -150,4 +154,14 @@ function Model.ShortReason(r)
     return r.v.reasons[1] and ("Риск: " .. r.v.reasons[1]) or "Цену можно удержать, денег хватает"
   end
   return r.v.reasons[1] or ""
+end
+
+-- Параметры для списка идей из настроек.
+function Model.IdeaOptions()
+  local db = PerekupDB
+  local _, durDays = Model.Duration()
+  return {
+    cut = db.cut or 0.05, budget = Calc.Budget(Data.PlayerMoney(), db.spendCap), minRoi = db.minRoi or 0,
+    elasticity = db.elasticity or 1, horizonDays = db.horizon or 7, durationDays = durDays,
+  }
 end

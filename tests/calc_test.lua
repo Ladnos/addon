@@ -171,5 +171,28 @@ local sug2 = Calc.SuggestPrice(lvP, { cut = 0.05 })
 eq(sug2 and sug2.verdict.code, "unknown", "без данных — нельзя оценить, но цена есть")
 eq(Calc.SuggestPrice({}, {}), nil, "пустой рынок")
 
+-- новые лоты по истории
+local _, _, rise = Calc.SalesFromAvailability({ 100, 80, 90, 60 })
+eq(rise, 10 / 3, "новые лоты по росту остатков")
+-- неизвестный приток делает вердикт рискованным
+local scU = Calc.ForPrice(lvP, 12*G, { cut = 0.05 })
+local lU = Calc.Liquidity(scU, { salesPerDay = 4, refPrice = 10*G, elasticity = 1, horizonDays = 30 })
+eq(Calc.Verdict(scU, lU, { inflowUnknown = true }).code, "risky", "приток неизвестен — риск")
+
+-- идеи по истории Auctionator
+local hist = {}
+local av = { 40, 30, 35, 25, 30, 20, 25 }
+for i = 1, 7 do hist[i] = { price = (i == 7) and 8*G or 10*G, available = av[i] } end
+local idea = Calc.Idea(hist, { cut = 0.05, budget = 1000*G, horizonDays = 14 })
+eq(idea ~= nil, true, "идея посчитана")
+eq(idea.median, 10*G, "медиана цены")
+eq(idea.qty, 25, "объём сейчас")
+eq(idea.current, 8*G, "текущая цена")
+eq(idea.price > 9*G, true, "цена продажи выше закупки")
+eq(Calc.Idea({ { price = G, available = 1 } }, {}), nil, "мало истории")
+local ranked = Calc.RankIdeas({ { verdict = "risky", profit = 100 }, { verdict = "go", profit = 5 }, { verdict = "go", profit = 50 } })
+eq(ranked[1].profit, 50, "сначала «стоит» с большей прибылью")
+eq(ranked[3].verdict, "risky", "рискованные в конце")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

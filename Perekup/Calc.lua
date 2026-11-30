@@ -290,17 +290,18 @@ end
 -- series — количество штук на аукционе по дням, от старых к новым.
 -- Уменьшение за день считаем продажами (это нижняя граница: новые лоты за тот же день его маскируют).
 -- Возвращает продаж/день и число дней или nil.
+-- Третьим значением — новые лоты в день: рост количества за день (тоже нижняя оценка).
 function Calc.SalesFromAvailability(series)
-  local drops, days = 0, 0
+  local drops, rises, days = 0, 0, 0
   for i = 2, #(series or {}) do
     local a, b = series[i - 1], series[i]
     if type(a) == "number" and type(b) == "number" then
       days = days + 1
-      if b < a then drops = drops + (a - b) end
+      if b < a then drops = drops + (a - b) else rises = rises + (b - a) end
     end
   end
   if days == 0 then return nil end
-  return drops / days, days
+  return drops / days, days, rises / days
 end
 
 -- Сколько можно потратить: золото персонажа, ограниченное лимитом трат (cap). Любое из двух может быть nil.
@@ -335,6 +336,10 @@ function Calc.Verdict(s, l, opts)
   v.maxHoldPrice = Calc.MaxHoldPrice(opts.salesPerDay, opts.inflowPerDay, opts.refPrice, opts.elasticity)
 
   if s.qty == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
+  if l and opts.inflowUnknown then
+    risky = true
+    why("неизвестно, сколько лотов выставляют конкуренты: удержание посчитано без них")
+  end
 
   if l then
     if l.fails then
@@ -393,9 +398,11 @@ function Calc.SuggestPrice(levels, o)
   if not levels or #levels == 0 then return nil end
   o = o or {}
   local lp, vp = o.liq or {}, o.verdict or {}
-  local low, high = levels[1].price + 1, levels[#levels].price
+  local low = levels[1].price + 1
+  local high = math.max(levels[#levels].price, lp.refPrice or 0)
   local maxHold = Calc.MaxHoldPrice(lp.salesPerDay, lp.inflowPerDay, lp.refPrice, lp.elasticity)
-  if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2)) end
+  if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2))
+  elseif maxHold ~= 0 then high = high * 2 end
 
   local seen, cands = {}, {}
   local function addCand(p)
@@ -443,6 +450,56 @@ function Calc.SuggestPrice(levels, o)
   end
   best.reason = table.concat(parts, "; ")
   return best
+end
+
+-- Грубая оценка товара для списка идей — только по дневной истории Auctionator, без списка лотов.
+-- days: { {price = мин. цена дня, available = штук на аукционе}, ... } от старых к новым.
+-- Считаем, что весь текущий объём выкупается по средней между текущей ценой и медианой,
+-- и подбираем цену продажи так же, как Calc.SuggestPrice.
+-- o: cut, budget, minRoi, elasticity, horizonDays, depositPerUnit, durationDays, minDays (по умолчанию 3).
+function Calc.Idea(days, o)
+  o = o or {}
+  local prices, avail = {}, {}
+  for _, d in ipairs(days or {}) do
+    if type(d.price) == "number" and d.price > 0 then prices[#prices + 1] = d.price end
+    avail[#avail + 1] = d.available
+  end
+  if #prices < (o.minDays or 3) then return nil end
+  local P0 = Calc.Median(prices)
+  local cur = o.current or prices[#prices]
+  local V, nDays, W = Calc.SalesFromAvailability(avail)
+  if not V or V <= 0 then return nil end
+  local Q = avail[#avail]
+  if type(Q) ~= "number" or Q <= 0 then return nil end
+  local buy = floor((math.min(cur, P0) + math.max(cur, P0)) / 2 + 0.5)
+  local levels = { { price = buy, qty = Q } }
+  local liq = {
+    salesPerDay = V, refPrice = P0, elasticity = o.elasticity or 1, inflowPerDay = W,
+    durationDays = o.durationDays or 2, depositPerUnit = o.depositPerUnit or 0,
+    horizonDays = o.horizonDays or 7, cut = o.cut or 0.05,
+  }
+  local ver = {
+    budget = o.budget, minRoi = o.minRoi or 0, cut = o.cut or 0.05,
+    salesPerDay = V, inflowPerDay = W, refPrice = P0, elasticity = o.elasticity or 1,
+  }
+  local sug = Calc.SuggestPrice(levels, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget, liq = liq, verdict = ver })
+  if not sug then return nil end
+  return {
+    median = P0, current = cur, salesPerDay = V, inflowPerDay = W, days = nDays, qty = Q,
+    cost = sug.scenario.cost, price = sug.price, profit = sug.profit, verdict = sug.verdict.code,
+    sellDays = sug.liq and sug.liq.days, discount = P0 > 0 and (P0 - cur) / P0 or 0,
+  }
+end
+
+-- Отсортировать идеи: сначала «стоит», потом «рискованно», внутри — по прибыли.
+function Calc.RankIdeas(ideas)
+  local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
+  table.sort(ideas, function(a, b)
+    local ra, rb = rank[a.verdict] or 0, rank[b.verdict] or 0
+    if ra ~= rb then return ra > rb end
+    return a.profit > b.profit
+  end)
+  return ideas
 end
 
 -- Медиана списка чисел.

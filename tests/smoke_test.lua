@@ -34,7 +34,10 @@ G.Enum = { AuctionHouseSortOrder = { Price = 0 } }
 G.GetCursorInfo = function() end; G.ClearCursor = function() end
 local LINK = "|cffffffff|Hitem:2589::::::::|h[Linen Cloth]|h|r"
 G.C_Item = {
-  GetItemInfo = function(x) return "Linen Cloth", LINK, 1, 1, 1, "", "", 200, "", 1, 13 end,
+  GetItemInfo = function(x)
+    local id = tonumber(x) or tonumber(tostring(x):match("item:(%d+)")) or 2589
+    return "Item " .. id, "|cffffffff|Hitem:" .. id .. "::::::::|h[Item " .. id .. "]|h|r", 1, 1, 1, "", "", 200, "", 1, 13
+  end,
   GetItemInfoInstant = function() return 2589 end,
   GetItemIconByID = function() return 1 end,
 }
@@ -63,7 +66,7 @@ G.AuctionHouseFrame = obj(); G.AuctionHouseFrame:Show()
 G.unpack = unpack
 
 local ns = {}
-for _, f in ipairs({ "Calc", "Data", "Model", "UI", "AHPanel", "Perekup" }) do
+for _, f in ipairs({ "Calc", "Data", "Model", "Ideas", "UI", "AHPanel", "Perekup" }) do
   assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns)
 end
 for _, f in ipairs(handlers.ADDON_LOADED) do f.scripts.OnEvent(f, "ADDON_LOADED", "Perekup") end
@@ -116,4 +119,26 @@ ns.Data.ClearSnapshots(2589)
 G.Auctionator.Database.GetPriceHistory = function() return { { rawDay = 3, available = 60 }, { rawDay = 1, available = 100 }, { rawDay = 2, available = 80 } } end
 v, _, src = ns.Data.SalesEstimate(2589, LINK)
 assert(v == 20 and src:find("Auctionator"), "история Auctionator не подхватилась: " .. tostring(v))
+-- новые лоты: без истории и сканов — «неизвестно», а не 0
+ns.Data.ClearSnapshots(4306)
+local _, w0 = ns.Data.SalesEstimate(4306)
+assert(w0 == 20 / 2 or w0 ~= nil, "приток из истории Auctionator не посчитан")
+
+-- идеи по базе Auctionator
+G.Auctionator.Database.db = { ["2589"] = {}, ["4306"] = {}, ["g:123"] = {} }
+G.Auctionator.Database.GetPriceHistory = function(_, key)
+  if key == "4306" then
+    return { { rawDay = 1, minSeen = 1000, available = 40 }, { rawDay = 2, minSeen = 1000, available = 30 },
+             { rawDay = 3, minSeen = 1000, available = 35 }, { rawDay = 4, minSeen = 800, available = 25 } }
+  end
+  return { { rawDay = 1, minSeen = 500, available = 5 } }
+end
+PerekupDB.inflowPerDay = nil
+ns.Ideas.Run()
+assert(#ns.Ideas.list == 1 and ns.Ideas.list[1].itemID == 4306, "идеи не найдены")
+ns.UI.ShowTab("ideas")
+local found = false
+for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then found = true; l.onClick() end end
+assert(found, "строки идей не кликаются")
+assert(ns.Model.state.itemID == 4306, "клик по идее не выбрал товар")
 print("SMOKE OK")

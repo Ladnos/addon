@@ -1,0 +1,57 @@
+-- Perekup: список перспективных товаров по полной базе Auctionator.
+-- Считается по частям, чтобы игра не подвисала, и автоматически после полного скана Auctionator.
+local ADDON, ns = ...
+local Calc, Data, Model = ns.Calc, ns.Data, ns.Model
+local Ideas = { list = {}, running = false, checked = 0, total = 0, time = nil }
+ns.Ideas = Ideas
+
+local BATCH = 300
+local KEEP = 40
+
+local function finish(found)
+  Calc.RankIdeas(found)
+  local list = {}
+  for i = 1, math.min(KEEP, #found) do list[i] = found[i] end
+  Ideas.list, Ideas.running, Ideas.time = list, false, time()
+  local good = 0
+  for _, it in ipairs(list) do if it.verdict == "go" then good = good + 1 end end
+  print(string.format("|cff33ff99Перекуп:|r проверено %d товаров, перспективных: %d. Список: /pk ideas", Ideas.checked, good))
+  if ns.UI then ns.UI.Refresh() end
+end
+
+function Ideas.Run()
+  if Ideas.running then return end
+  if not Data.HasAuctionator() then
+    print("|cff33ff99Перекуп:|r для списка идей нужен Auctionator с полным сканом аукциона.")
+    return
+  end
+  local ids = Data.AuctionatorItemIDs()
+  Ideas.running, Ideas.checked, Ideas.total = true, 0, #ids
+  local opts = Model.IdeaOptions()
+  local found, i = {}, 0
+  local function step()
+    local stop = math.min(i + BATCH, #ids)
+    for k = i + 1, stop do
+      local id = ids[k]
+      local ok, idea = pcall(Calc.Idea, Data.AuctionatorDays(id), opts)
+      if ok and idea and idea.profit > 0 and idea.verdict ~= "no" then
+        idea.itemID = id
+        found[#found + 1] = idea
+      end
+    end
+    i = stop
+    Ideas.checked = i
+    if ns.UI then ns.UI.Refresh() end
+    if i < #ids then C_Timer.After(0.05, step) else finish(found) end
+  end
+  step()
+end
+
+-- автозапуск после полного скана Auctionator
+local loader = CreateFrame("Frame")
+loader:RegisterEvent("PLAYER_LOGIN")
+loader:SetScript("OnEvent", function()
+  Data.HookAuctionatorScan(function()
+    if PerekupDB and PerekupDB.ideasAfterScan ~= false then C_Timer.After(2, Ideas.Run) end
+  end)
+end)

@@ -11,6 +11,7 @@
 Calc.lua
 Data.lua
 Model.lua
+Ideas.lua
 UI.lua
 AHPanel.lua
 Perekup.lua
