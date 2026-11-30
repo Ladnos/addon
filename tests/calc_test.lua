@@ -244,5 +244,33 @@ local sB = Calc.ForPrice(lvE, 12*G, { cut = 0.05, buyEqual = true })
 eq(sB.qty, 10, "с настройкой — выкупаем и по нашей цене")
 eq(sB.equalQty, 0, "после выкупа конкурентов по нашей цене нет")
 
+-- штучные товары не попадают в идеи
+local rare = {}
+for i = 1, 7 do rare[i] = { price = 100*G, available = (i % 2 == 0) and 1 or 2 } end
+eq(Calc.Idea(rare, {}), nil, "штучный дорогой товар отсеян")
+
+-- новые лоты по цене: перевыставления у рынка не мешают держать цену выше
+local snapsP = {
+  { t = 0,     levels = { [100] = 50, [105] = 20 } },
+  { t = 43200, levels = { [100] = 30, [104] = 20, [105] = 20 } },  -- продано 20 по 100, кто-то выставил 20 по 104
+  { t = 86400, levels = { [100] = 10, [104] = 20, [105] = 20, [300] = 5 } },
+}
+local fv2, fw2, _, below = Calc.EstimateFlow(snapsP)
+eq(fv2, 40, "продажи по сканам")
+eq(fw2, 25, "все новые лоты")
+eq(below(104), 0, "дешевле 104 новых нет")
+eq(below(200), 20, "дешевле 200 — только лоты по 104")
+-- удержание с учётом цены новых лотов
+local lvX = Calc.Levels({ { price = 100, qty = 10 }, { price = 104, qty = 20 }, { price = 105, qty = 20 } })
+local sX = Calc.ForPrice(lvX, 104, { cut = 0.05 })
+local lX = Calc.Liquidity(sX, { salesPerDay = 40, refPrice = 100, elasticity = 1, inflowPerDay = 25, inflowAt = below })
+eq(lX.fails, nil, "новые лоты дороже нашей цены не мешают")
+eq(lX.inflowPerDay, 0, "откупать нечего")
+-- если удержать нельзя, всё равно есть цифры
+local sF = Calc.SuggestPrice(lvX, { cut = 0.05, liq = { salesPerDay = 1, refPrice = 100, elasticity = 1, inflowPerDay = 5 },
+  verdict = { salesPerDay = 1, refPrice = 100, elasticity = 1, inflowPerDay = 5 } })
+eq(sF and sF.noGood, true, "наименее убыточная цена вместо пустоты")
+eq(type(sF.profit), "number", "у неё есть прибыль/убыток")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

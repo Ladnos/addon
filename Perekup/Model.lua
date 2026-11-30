@@ -82,7 +82,10 @@ function Model.Compute()
   for _, lv in ipairs(levels) do r.total = r.total + lv.qty end
 
   -- ликвидность
-  local estV, estW, srcV, srcW = Data.SalesEstimate(state.itemID, state.link)
+  local estV, estW, srcV, srcW, inflowAt = Data.SalesEstimate(state.itemID, state.link)
+  -- по сканам знаем цены новых лотов: откупать нужно только те, что дешевле нашей цены
+  if db.inflowPerDay then inflowAt = nil end
+  r.inflowAt = inflowAt
   r.V0 = db.salesPerDay or estV
   r.W = db.inflowPerDay or estW
   r.inflowUnknown = r.W == nil
@@ -101,11 +104,12 @@ function Model.Compute()
   local liqParams = {
     salesPerDay = r.V0, refPrice = r.refPrice, elasticity = db.elasticity or 1, inflowPerDay = r.W,
     durationDays = durDays, depositPerUnit = deposit, horizonDays = db.horizon or 7, cut = cut,
+    inflowAt = inflowAt,
   }
   local verdictOpts = {
     budget = r.budget, minRoi = db.minRoi or 0, cut = cut,
     salesPerDay = r.V0, inflowPerDay = r.W, refPrice = r.refPrice, elasticity = db.elasticity or 1,
-    inflowUnknown = r.inflowUnknown,
+    inflowUnknown = r.inflowUnknown, inflowAt = inflowAt,
   }
 
   -- варианты цены (на 1м ниже следующего лота)
@@ -135,6 +139,11 @@ function Model.Compute()
     -- прибыль для показа: с удержанием, если его можно посчитать
     if r.l and not r.l.fails then
       r.profit, r.days, r.roi = r.l.profit, r.l.days, r.l.roi
+    elseif r.l and r.l.fails then
+      -- удержать нельзя: показываем, что будет, если держать горизонт и слить остаток
+      r.profit, r.dumped = r.l.stressProfit, true
+      local base = r.s.investment + (r.s.ownValue or 0)
+      r.roi = base > 0 and r.profit / base or 0
     else
       r.profit, r.roi = r.s.profit, r.s.roi
     end

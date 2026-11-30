@@ -206,7 +206,7 @@ function Calc.Liquidity(s, p)
   local S = s.sell
   local V = V0
   if P0 and P0 > 0 and S > 0 then V = V0 * (S / P0) ^ (-e) end
-  local W = p.inflowPerDay or 0
+  local W = (p.inflowAt and p.inflowAt(S)) or p.inflowPerDay or 0
   -- новые лоты конкуренты ставят чуть ниже нашей цены: откупаем их почти по S
   local inflowPrice = p.inflowPrice or (S - 1)
   local d = p.durationDays or 2
@@ -259,8 +259,11 @@ end
 -- Уменьшение количества = продажи (или снятия), увеличение = новые лоты.
 -- Пары с резким падением (>40% рынка менее чем за час) считаем собственным выкупом и пропускаем.
 -- Возвращает salesPerDay, inflowPerDay, hoursObserved или nil.
+-- Четвёртым значением возвращает функцию inflowBelow(P): сколько новых штук в день появляется дешевле P.
+-- Удерживая цену P, откупать нужно только их: лоты дороже P продаваться не будут, пока висят ваши.
 function Calc.EstimateFlow(snaps)
   local sold, added, seconds = 0, 0, 0
+  local addedAt = {}
   for i = 2, #(snaps or {}) do
     local a, b = snaps[i - 1], snaps[i]
     local dt = (b.t or 0) - (a.t or 0)
@@ -271,7 +274,8 @@ function Calc.EstimateFlow(snaps)
       for p in pairs(b.levels) do prices[p] = true end
       for p in pairs(prices) do
         local diff = (b.levels[p] or 0) - (a.levels[p] or 0)
-        if diff < 0 then down = down - diff else up = up + diff end
+        if diff < 0 then down = down - diff
+        elseif diff > 0 then up = up + diff; addedAt[p] = (addedAt[p] or 0) + diff end
       end
       local selfBuyout = dt < 3600 and totalA > 0 and down > 0.4 * totalA
       if not selfBuyout then
@@ -283,7 +287,12 @@ function Calc.EstimateFlow(snaps)
   end
   if seconds <= 0 then return nil end
   local days = seconds / 86400
-  return sold / days, added / days, seconds / 3600
+  local below = function(P)
+    local n = 0
+    for p, q in pairs(addedAt) do if p < P then n = n + q end end
+    return n / days
+  end
+  return sold / days, added / days, seconds / 3600, below
 end
 
 -- Лучший сценарий с учётом ликвидности (s.liq заполнен Calc.Liquidity):
@@ -352,7 +361,8 @@ function Calc.Verdict(s, l, opts)
   local function why(t) v.reasons[#v.reasons + 1] = t end
   local no, risky = false, false
 
-  v.maxHoldPrice = Calc.MaxHoldPrice(opts.salesPerDay, opts.inflowPerDay, opts.refPrice, opts.elasticity)
+  local Wp = (opts.inflowAt and s.sell and opts.inflowAt(s.sell)) or opts.inflowPerDay
+  v.maxHoldPrice = not opts.inflowAt and Calc.MaxHoldPrice(opts.salesPerDay, Wp, opts.refPrice, opts.elasticity) or nil
 
   if s.qty == 0 and (s.ownQty or 0) == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
   if l and opts.inflowUnknown then
@@ -365,7 +375,7 @@ function Calc.Verdict(s, l, opts)
       no = true
       why("конкуренты выставляют больше, чем продаётся по этой цене: удержать нельзя")
     else
-      -- деньги в день во время удержания: + продажи, − откуп новых лотов
+      -- деньги в день во время удержания: + продажи, - откуп новых лотов
       v.dailyDefend = floor(l.inflowPerDay * (s.sell - 1) + 0.5)
       v.dailyIncome = floor(l.salesPerDay * s.sell * (1 - cut) + 0.5)
       v.dailyFlow = v.dailyIncome - v.dailyDefend
@@ -419,7 +429,7 @@ function Calc.SuggestPrice(levels, o)
   local lp, vp = o.liq or {}, o.verdict or {}
   local low = levels[1].price + 1
   local high = math.max(levels[#levels].price, lp.refPrice or 0)
-  local maxHold = Calc.MaxHoldPrice(lp.salesPerDay, lp.inflowPerDay, lp.refPrice, lp.elasticity)
+  local maxHold = not lp.inflowAt and Calc.MaxHoldPrice(lp.salesPerDay, lp.inflowPerDay, lp.refPrice, lp.elasticity) or nil
   if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2))
   elseif maxHold ~= 0 then high = high * 2 end
 
@@ -435,7 +445,7 @@ function Calc.SuggestPrice(levels, o)
   if #cands == 0 then addCand(high) end
 
   local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
-  local best
+  local best, fallback
   for _, P in ipairs(cands) do
     local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget,
       ownQty = o.ownQty, ownCost = o.ownCost, buyEqual = o.buyEqual })
@@ -444,6 +454,11 @@ function Calc.SuggestPrice(levels, o)
       local v = Calc.Verdict(sc, l, vp)
       local profit = (l and not l.fails) and l.profit or sc.profit
       local r = rank[v.code]
+      -- запасной вариант: наименее плохая цена, чтобы всегда показать цифры
+      local fp = (l and l.fails) and l.stressProfit or profit
+      if sc.affordable and (not fallback or fp > fallback.profit) then
+        fallback = { price = P, scenario = sc, liq = l, verdict = v, rank = r, profit = fp, noGood = true }
+      end
       if r > 0 and profit > 0 then
         local better = not best or r > best.rank or (r == best.rank and profit > best.profit)
         if better then
@@ -452,7 +467,17 @@ function Calc.SuggestPrice(levels, o)
       end
     end
   end
-  if not best then return nil end
+  if not best then
+    if not fallback then return nil end
+    local f = fallback
+    if f.liq and f.liq.fails then
+      f.reason = string.format("выгодной цены нет: по любой цене новых лотов дешевле вас (%.1f/день) не меньше, чем продаётся (%.1f/день). " ..
+        "Показана наименее убыточная цена: держать %d дн. и слить остаток", f.liq.inflowPerDay, f.liq.salesPerDay, f.liq.horizon)
+    else
+      f.reason = "выгодной цены нет: показана наименее убыточная. Причина — в списке выше"
+    end
+    return f
+  end
 
   local s, l = best.scenario, best.liq
   local parts = {}
@@ -491,6 +516,8 @@ function Calc.Idea(days, o)
   if not V or V <= 0 then return nil end
   local Q = avail[#avail]
   if type(Q) ~= "number" or Q <= 0 then return nil end
+  -- штучные и редкие товары не для перекупа: мало продаж и мало лотов, оценка по истории ненадёжна
+  if V < (o.minSales or 2) or Q < (o.minQty or 3) then return nil end
   local buy = floor((math.min(cur, P0) + math.max(cur, P0)) / 2 + 0.5)
   local levels = { { price = buy, qty = Q } }
   local liq = {
