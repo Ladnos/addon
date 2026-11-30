@@ -152,6 +152,7 @@ function Model.Compute()
     end
   end
   r.status = "ok"
+  if ns.Ideas and ns.Ideas.Checked then ns.Ideas.Checked(r) end
   return r
 end
 

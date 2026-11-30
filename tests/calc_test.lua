@@ -318,7 +318,23 @@ eq(Calc.Idea(hist, with({ minSales = ideaA.salesPerDay + 1 })), nil, "фильт
 eq(Calc.Idea(hist, with({ minQty = ideaA.qty + 1 })), nil, "фильтр по количеству")
 eq(Calc.Idea(hist, with({ minProfit = ideaA.profit - 1, maxCost = ideaA.cost + 1 })) ~= nil, true, "мягкие фильтры пропускают")
 if ideaA.sellDays then eq(Calc.Idea(hist, with({ maxDays = ideaA.sellDays / 2 })), nil, "фильтр по сроку") end
-if ideaA.verdict ~= "go" then eq(Calc.Idea(hist, with({ onlyGo = true })), nil, "только стоит") end
+if ideaA.rawVerdict ~= "go" then eq(Calc.Idea(hist, with({ onlyGo = true })), nil, "только стоит") end
+eq(ideaA.rough, true, "без сканов идея грубая")
+eq(ideaA.verdict ~= "go", true, "без сканов не ставим «стоит»")
+eq(ideaA.price <= 10*G, true, "цена не выше той, что была за историю")
+-- со сканами: тот же движок, конкуренты по цене видны
+local ideaS = Calc.Idea(hist, with({ flow = { V = 10, W = 0, match = 0, inflowAt = function() return 0 end } }))
+eq(ideaS and ideaS.rough, false, "со сканами идея точная")
+eq(ideaS and ideaS.verdict, "go", "со сканами может быть «стоит»")
+eq(Calc.Idea(hist, with({ flow = { V = 10, W = 0, match = 12, inflowAt = function() return 0 end } })), nil,
+  "все встают по цене — идеи нет")
+-- лоты по самой низкой цене не считаются «дешевле P»
+local _, _, _, belowN, matchN = Calc.EstimateFlow({
+  { t = 0, levels = { [100] = 5, [110] = 3 } },
+  { t = 86400, levels = { [100] = 9, [105] = 2, [110] = 3 } },
+})
+eq(matchN, 4, "встали по самой низкой цене")
+eq(belowN(110), 2, "дешевле 110 — только лот по 105")
 
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

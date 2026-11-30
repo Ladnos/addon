@@ -276,7 +276,7 @@ end
 -- Пятым значением — сколько чужих штук в день выставляют ровно по вашей цене (снимок хранит ownMin);
 -- если ваших лотов в снимке нет — по самой низкой цене на аукционе.
 function Calc.EstimateFlow(snaps)
-  local sold, added, seconds, matched, matchObs = 0, 0, 0, 0, false
+  local sold, added, seconds, matched = 0, 0, 0, 0
   local addedAt = {}
   for i = 2, #(snaps or {}) do
     local a, b = snaps[i - 1], snaps[i]
@@ -286,20 +286,23 @@ function Calc.EstimateFlow(snaps)
       local prices = {}
       for p, q in pairs(a.levels) do prices[p] = true; totalA = totalA + q end
       for p in pairs(b.levels) do prices[p] = true end
+      -- новые чужие лоты ровно по вашей цене (или по самой низкой, если ваших нет): «встали рядом».
+      -- Их считаем отдельно и не добавляем к «дешевле P»: удерживая P, вы получите их по P, а не ниже.
+      local ref = b.ownMin or a.ownMin
+      if not ref then for p in pairs(a.levels) do if not ref or p < ref then ref = p end end end
+      local addedPair, matchedPair = {}, 0
       for p in pairs(prices) do
         local diff = (b.levels[p] or 0) - (a.levels[p] or 0)
         if diff < 0 then down = down - diff
-        elseif diff > 0 then up = up + diff; addedAt[p] = (addedAt[p] or 0) + diff end
+        elseif diff > 0 then
+          up = up + diff
+          if p == ref then matchedPair = diff else addedPair[p] = diff end
+        end
       end
       local selfBuyout = dt < 3600 and totalA > 0 and down > 0.4 * totalA
       if not selfBuyout then
-        -- новые чужие лоты ровно по вашей цене (или по самой низкой, если ваших нет): «встали рядом»
-        local ref = b.ownMin or a.ownMin
-        if not ref then for p in pairs(a.levels) do if not ref or p < ref then ref = p end end end
-        if ref then
-          local diff = (b.levels[ref] or 0) - (a.levels[ref] or 0)
-          if diff > 0 then matched, matchObs = matched + diff, true end
-        end
+        matched = matched + matchedPair
+        for p, q in pairs(addedPair) do addedAt[p] = (addedAt[p] or 0) + q end
         -- ваши проданные штуки — тоже продажи рынка; ваши новые лоты — не конкуренты
         local ownDown = math.max(0, (a.own or 0) - (b.own or 0))
         sold, added, seconds = sold + down + ownDown, added + up, seconds + dt
@@ -465,11 +468,14 @@ function Calc.SuggestPrice(levels, o)
   local maxHold = not lp.inflowAt and Calc.MaxHoldPrice(lp.salesPerDay, holdW, lp.refPrice, lp.elasticity) or nil
   if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2))
   elseif maxHold ~= 0 then high = high * 2 end
+  if o.maxPrice and o.maxPrice >= low then high = math.min(high, o.maxPrice) end
 
   local seen, cands = {}, {}
   local function addCand(p)
     p = floor(p)
-    if p >= low and not seen[p] then seen[p] = true; cands[#cands + 1] = p end
+    if p >= low and (not o.maxPrice or p <= o.maxPrice or o.maxPrice < low) and not seen[p] then
+      seen[p] = true; cands[#cands + 1] = p
+    end
   end
   for i = 2, #levels do addCand(levels[i].price - 1) end
   if lp.refPrice then addCand(lp.refPrice) end
@@ -536,21 +542,37 @@ end
 -- и подбираем цену продажи так же, как Calc.SuggestPrice.
 -- o: cut, budget, minRoi, elasticity, horizonDays, depositPerUnit, durationDays, minDays (по умолчанию 3),
 --    фильтры из настроек: minSales (2), minQty (3), minProfit, maxCost (макс. вложение в товар),
---    maxDays (распродать не дольше), onlyGo (только «стоит»).
+--    maxDays (распродать не дольше), onlyGo (только «стоит»),
+--    flow = { V =, W =, inflowAt =, match = } — продажи и новые лоты по вашим сканам этого товара (Calc.EstimateFlow).
+-- Без сканов вердикт «стоит» заменяется на «check» (проверить сканом).
 function Calc.Idea(days, o)
   o = o or {}
-  local prices, avail = {}, {}
+  local prices, avail, maxSeen = {}, {}, 0
+  local Q
   for _, d in ipairs(days or {}) do
-    if type(d.price) == "number" and d.price > 0 then prices[#prices + 1] = d.price end
-    avail[#avail + 1] = d.available
+    if type(d.price) == "number" and d.price > 0 then
+      prices[#prices + 1] = d.price
+      if d.price > maxSeen then maxSeen = d.price end
+    end
+    -- дни без данных об остатке оставляем пропуском (false), чтобы не сбить порядок дней
+    avail[#avail + 1] = type(d.available) == "number" and d.available or false
+    if type(d.available) == "number" then Q = d.available end
   end
   if #prices < (o.minDays or 3) then return nil end
   local P0 = Calc.Median(prices)
   local cur = o.current or prices[#prices]
   local V, nDays, W = Calc.SalesFromAvailability(avail)
   if not V or V <= 0 then return nil end
-  local Q = avail[#avail]
   if type(Q) ~= "number" or Q <= 0 then return nil end
+  -- История Auctionator видит только чистое изменение остатка за день: сколько выставили и сколько купили
+  -- по отдельности, и сколько встаёт ровно по вашей цене, она не знает. Если товар вы уже сканировали
+  -- несколько раз, берём продажи и новые лоты из сканов — так же, как подробный расчёт.
+  local flow = o.flow
+  local inflowAt, M = nil, 0
+  local rough = true
+  if flow and flow.V and flow.V > 0 then
+    V, W, inflowAt, M, rough = flow.V, flow.W or W, flow.inflowAt, flow.match or 0, false
+  end
   -- штучные и редкие товары не для перекупа: мало продаж и мало лотов, оценка по истории ненадёжна
   if V < (o.minSales or 2) or Q < (o.minQty or 3) then return nil end
   local buy = floor((math.min(cur, P0) + math.max(cur, P0)) / 2 + 0.5)
@@ -558,13 +580,16 @@ function Calc.Idea(days, o)
   local liq = {
     salesPerDay = V, refPrice = P0, elasticity = o.elasticity or 1, inflowPerDay = W,
     durationDays = o.durationDays or 2, depositPerUnit = o.depositPerUnit or 0,
-    horizonDays = o.horizonDays or 7, cut = o.cut or 0.05,
+    horizonDays = o.horizonDays or 7, cut = o.cut or 0.05, inflowAt = inflowAt, matchPerDay = M,
   }
   local ver = {
     budget = o.budget, minRoi = o.minRoi or 0, cut = o.cut or 0.05,
     salesPerDay = V, inflowPerDay = W, refPrice = P0, elasticity = o.elasticity or 1,
+    inflowAt = inflowAt, matchPerDay = M,
   }
-  local sug = Calc.SuggestPrice(levels, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget, liq = liq, verdict = ver })
+  -- дороже, чем товар когда-либо стоил за историю, не предлагаем: такую цену рынок не проверял
+  local sug = Calc.SuggestPrice(levels, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget, liq = liq, verdict = ver,
+    maxPrice = math.max(maxSeen, cur) })
   if not sug or sug.noGood then return nil end
   local cost = sug.scenario.cost
   local sellDays = sug.liq and sug.liq.days
@@ -573,17 +598,20 @@ function Calc.Idea(days, o)
   if o.maxCost and o.maxCost > 0 and cost > o.maxCost then return nil end
   if o.maxDays and o.maxDays > 0 and sellDays and sellDays > o.maxDays then return nil end
   if o.onlyGo and sug.verdict.code ~= "go" then return nil end
+  -- без сканов «стоит» не ставим: по истории не видно, сколько конкурентов встанет рядом
+  local verdict = sug.verdict.code
+  if rough and verdict == "go" then verdict = "check" end
   return {
-    roi = roi,
+    roi = roi, rough = rough, rawVerdict = sug.verdict.code, matchPerDay = M,
     median = P0, current = cur, salesPerDay = V, inflowPerDay = W, days = nDays, qty = Q,
-    cost = cost, price = sug.price, profit = sug.profit, verdict = sug.verdict.code,
+    cost = cost, price = sug.price, profit = sug.profit, verdict = verdict,
     sellDays = sellDays, discount = P0 > 0 and (P0 - cur) / P0 or 0,
   }
 end
 
 -- Отсортировать идеи: сначала «стоит», потом «рискованно», внутри — по прибыли.
 function Calc.RankIdeas(ideas)
-  local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
+  local rank = { go = 4, check = 3, risky = 2, unknown = 1, no = 0 }
   table.sort(ideas, function(a, b)
     local ra, rb = rank[a.verdict] or 0, rank[b.verdict] or 0
     if ra ~= rb then return ra > rb end

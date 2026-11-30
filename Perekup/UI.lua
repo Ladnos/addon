@@ -314,8 +314,9 @@ local function ideaLines()
   local lines = {}
   local function add(s) lines[#lines + 1] = s end
   local I = ns.Ideas
-  add("|cffaaaaaaГрубая оценка по дневной истории Auctionator: сейчас дешевле обычного, продаётся быстрее, чем выставляется. " ..
-    "Точный расчёт — после клика по строке и скана лотов на аукционе, вердикт там может поменяться. " ..
+  add("|cffaaaaaaОтбор по дневной истории Auctionator. Она не видит, сколько конкурентов встаёт по вашей цене, поэтому такие товары " ..
+    "помечены «проверить», а не «стоит». Клик по строке и скан на аукционе — точный расчёт, строка получит вердикт «(скан)». " ..
+    "Товары, которые вы сканировали несколько раз, считаются по сканам и могут получить «стоит». " ..
     string.format("Фильтры (вкладка «Настройки», раздел «Идеи»): продаж от %s шт/день, лежит от %d шт%s%s%s%s, мин. ROI %s.|r",
       tostring(PerekupDB.ideaMinSales or 2), PerekupDB.ideaMinQty or 3,
       PerekupDB.ideaMinProfit and (", прибыль от " .. M(PerekupDB.ideaMinProfit)) or "",
@@ -339,13 +340,20 @@ local function ideaLines()
       requested[it.itemID] = true
       C_Item.RequestLoadItemDataByID(it.itemID)
     end
-    local color = ({ go = "|cffffffff", risky = "|cffffaa00" })[it.verdict] or "|cffaaaaaa"
+    local c = it.checked
+    local verdict = c and c.verdict or it.verdict
+    local color = ({ go = "|cffffffff", check = "|cffdddddd", risky = "|cffffaa00" })[verdict] or "|cffaaaaaa"
+    local vtext = ({ go = "стоит", check = "проверить", risky = "риск", unknown = "?", no = "нет" })[verdict] or ""
+    if c then vtext = vtext .. " (скан)" end
     add({ color = color, x = IDEA_X, cols = {
       name or ("item:" .. it.itemID), M(it.current), M(it.median), string.format("%.1f", it.salesPerDay),
-      M(it.price), M(it.profit), ({ go = "стоит", risky = "риск", unknown = "?" })[it.verdict] or "",
+      M(c and c.price or it.price), M(c and c.profit or it.profit), vtext,
     },
-      tooltip = string.format("Сейчас на аукционе ~%d шт, выкуп ~ %s. Новых лотов ~ %.1f/день. Клик — открыть подробный расчёт.",
-        it.qty, M(it.cost), it.inflowPerDay or 0),
+      tooltip = (c and "Проверено сканом: вердикт и цифры из подробного расчёта. " or "") ..
+        (it.rough and not c and "Оценка только по истории Auctionator: не видно, сколько конкурентов встаёт по вашей цене. Нажмите, чтобы проверить сканом. " or "") ..
+        string.format("Сейчас на аукционе ~%d шт, выкуп ~ %s. Продаж %.1f/день, новых лотов ~ %.1f/день%s. Клик — открыть подробный расчёт.",
+        it.qty, M(it.cost), it.salesPerDay, it.inflowPerDay or 0,
+        (it.matchPerDay or 0) > 0 and string.format(", по вашей цене ~ %.1f/день", it.matchPerDay) or ""),
       onClick = function()
         activeTab = "details"
         UI.SetItem(link or tostring(it.itemID))
