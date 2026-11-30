@@ -221,9 +221,7 @@ function UI.Recalc()
       M(levels[1].price), M(levels[#levels].price)))
   end
 
-  local scenarios = Calc.AllScenarios(levels, { sell = sell, cut = cut, depositPerUnit = deposit, budget = budget })
-
-  -- ликвидность: ручной ввод важнее оценки по сканам
+  -- ликвидность: ручной ввод важнее автоматической оценки
   local estV, estW, estSource = Data.SalesEstimate(state.itemID, state.link)
   local V0 = Num(frame.sales) or estV
   local W = Num(frame.inflow) or estW or 0
@@ -235,18 +233,20 @@ function UI.Recalc()
   local refPrice = median or aPrice or levels[1].price
   local liqParams = {
     salesPerDay = V0, refPrice = refPrice, elasticity = elasticity, inflowPerDay = W,
-    inflowPrice = refPrice, durationDays = durDays, depositPerUnit = deposit, horizonDays = horizon, cut = cut,
+    durationDays = durDays, depositPerUnit = deposit, horizonDays = horizon, cut = cut,
   }
-  for _, s in ipairs(scenarios) do s.liq = Calc.Liquidity(s, liqParams) end
-  local best = Calc.BestLiquid(scenarios, minRoi)
+  local verdictOpts = {
+    budget = budget, minRoi = minRoi, cut = cut,
+    salesPerDay = V0, inflowPerDay = W, refPrice = refPrice, elasticity = elasticity,
+  }
 
   add("")
   if V0 then
-    add(string.format("Ликвидность: продаж %.1f шт/день по %s, новых лотов %.1f шт/день%s",
+    add(string.format("Рынок: продаётся %.1f шт/день по %s, конкуренты выставляют %.1f шт/день%s",
       V0, M(refPrice), W,
       (Num(frame.sales) and " (вручную)") or (estSource and (" (" .. estSource .. ")")) or ""))
   else
-    add("|cffffaa00Ликвидность неизвестна:|r укажите «Продаж/день» или сканируйте товар несколько раз с перерывом (от 5 мин, лучше часы) — аддон оценит продажи сам.")
+    add("|cffffaa00Продажи в день неизвестны:|r укажите «Продаж/день» или сканируйте товар несколько раз с перерывом — без этого удержание цены не оценить.")
   end
   add(string.format("Бюджет: %s%s", budget and M(budget) or "без ограничения",
     (money and cap and cap > 0 and cap < money) and (" (лимит трат; у персонажа " .. M(money) .. ")")
@@ -254,66 +254,101 @@ function UI.Recalc()
   local avail = Data.AuctionatorAvailable(state.itemID, state.link)
   if avail then add(string.format("Обычно на аукционе висит ~%d шт (по истории Auctionator)", avail)) end
 
-  -- таблица порогов выкупа
-  add("")
-  add({ color = "|cffffd100", cols = { "Выкуп до", "Шт", "Вложения", "Продажа по", "Прибыль", "ROI", "Дней", "С удержанием" } })
-  local shown = 0
-  for i, s in ipairs(scenarios) do
-    if shown >= 12 then
-      add(string.format("|cffaaaaaa... ещё %d уровней|r", #scenarios - i + 1))
-      break
+  -- подбор цены: для каждого уровня цена = следующий лот минус 1 медь
+  local scenarios = Calc.AllScenarios(levels, { cut = cut, depositPerUnit = deposit, budget = budget })
+  for _, s in ipairs(scenarios) do
+    s.liq = Calc.Liquidity(s, liqParams)
+    if s.sellSource ~= "none" then
+      s.verdict = Calc.Verdict(s, s.liq, verdictOpts)
     end
-    local color = "|cffffffff"
-    if s == best then color = "|cff33ff33"
-    elseif s.profit <= 0 then color = "|cffff6666"
-    elseif not s.affordable then color = "|cff888888" end
-    local days, held = "—", "—"
-    if s.liq then
-      if s.liq.fails then days, held = "нет", "не удержать"
-      else days, held = string.format("%.1f", s.liq.days), M(s.liq.profit) end
-    end
-    add({ color = color, cols = { M(s.maxBuy), tostring(s.qty), M(s.investment),
-      s.sellSource == "none" and "задайте цену" or M(s.sell), s.sellSource == "none" and "—" or M(s.profit),
-      s.sellSource == "none" and "—" or pct(s.roi), days,
-      held .. (s.affordable and "" or " (бюджет)") } })
-    shown = shown + 1
   end
+  local best = Calc.BestLiquid(scenarios, minRoi)
 
-  -- итог
+  -- ===== основной режим: своя цена =====
   add("")
-  if best then
-    add("|cff33ff33Рекомендация:|r выкупить всё до |cffffffff" .. M(best.maxBuy) .. "|r за штуку")
-    add(string.format("  Купить: %d шт, средняя цена %s, затраты %s", best.qty, M(best.avgBuy), M(best.cost)))
-    add(string.format("  Депозит: %s (вернётся при продаже, сгорит если лоты не продадутся)", M(best.deposit)))
-    add(string.format("  Нужно золота: |cffffffff%s|r", M(best.investment)))
-    add(string.format("  Выставить по %s%s", M(best.sell),
-      best.sellSource == "undercut" and (" (на 1м ниже следующего лота " .. M(best.nextPrice) .. ", его объём " .. best.remainingQty .. " шт)") or ""))
-    add(string.format("  Выручка %s − комиссия %s = %s", M(best.gross), M(best.fee), M(best.net)))
-    add(string.format("  Прибыль: |cff33ff33%s|r, ROI %s, безубыточность %s за шт", M(best.profit), pct(best.roi), M(best.breakEven)))
-    local l = best.liq
-    if l then
-      add(string.format("  Продаётся ~%.1f шт/день по этой цене, распродажа ~%.1f дн.", l.salesPerDay, l.days))
-      if l.defendUnits > 0 then
-        add(string.format("  Удержание цены: откупить ещё ~%d шт у конкурентов на %s", l.defendUnits, M(l.defendCost)))
-      end
-      add(string.format("  Сгорит депозитов на перевыставлениях: ~%s", M(l.lostDeposit)))
-      add(string.format("  Итог с удержанием: |cff33ff33%s|r (%s в день), пиковые вложения %s, ROI %s",
-        M(l.profit), M(l.profitPerDay), M(l.peakCapital), pct(l.roi)))
-      add(string.format("  Риск: если через %d дн. сдаться и слить остаток по %s — %s; если рынок рухнет сразу — %s",
-        l.horizon, M(refPrice), M(l.stressProfit), M(l.crashProfit)))
+  if sell then
+    local s = Calc.ForPrice(levels, sell, { cut = cut, depositPerUnit = deposit, budget = budget })
+    local l = Calc.Liquidity(s, liqParams)
+    local v = Calc.Verdict(s, l, verdictOpts)
+    local head = ({
+      go = "|cff33ff33СТОИТ|r",
+      risky = "|cffffaa00РИСКОВАННО|r",
+      no = "|cffff4444НЕ СТОИТ|r",
+      unknown = "|cffaaaaaaНЕЛЬЗЯ ОЦЕНИТЬ|r",
+    })[v.code]
+    add(string.format("|cffffd100Ваша цена %s:|r %s", M(sell), head))
+    for _, r in ipairs(v.reasons) do add("  • " .. r) end
+    add("")
+    add(string.format("Выкупить сейчас: %d шт дешевле %s на %s (средняя %s)", s.qty, M(sell), M(s.cost), M(s.avgBuy)))
+    add(string.format("Депозит за выставление: %s (вернётся при продаже)", M(s.deposit)))
+    if s.equalQty > 0 then
+      add(string.format("По вашей же цене уже висит %d шт конкурентов — они продаются наравне с вами", s.equalQty))
     end
-    if median and best.sell > median * 1.5 then
-      add(string.format("  |cffffaa00Внимание:|r цена продажи в %.1f раза выше медианы Auctionator — продаваться может долго.", best.sell / median))
+    if l and not l.fails then
+      add(string.format("Удержание цены: ~%s в день на откуп новых лотов (≈%.1f шт/день), за %.1f дн. — %s",
+        M(v.dailyDefend), l.inflowPerDay, l.days, M(l.defendCost)))
+      add(string.format("Продажи по вашей цене: ~%.1f шт/день, приход ~%s в день", l.salesPerDay, M(v.dailyIncome)))
+      add(string.format("Нужно денег всего: |cffffffff%s|r", M(v.cashNeeded)))
+      add(string.format("Ожидаемая прибыль: |cffffffff%s|r за ~%.1f дн. (%s в день), ROI %s",
+        M(l.profit), l.days, M(l.profitPerDay), pct(l.roi)))
+      add(string.format("Если через %d дн. сдаться и слить остаток по %s: %s. Если сразу слить всё по медиане: %s",
+        l.horizon, M(refPrice), M(l.stressProfit), M(l.crashProfit)))
+    elseif l and l.fails then
+      add(string.format("Если всё же держать %d дн. и потом слить остаток: %s", l.horizon, M(l.stressProfit)))
+    else
+      add(string.format("Без учёта удержания: выручка %s − комиссия %s, прибыль %s, ROI %s",
+        M(s.gross), M(s.fee), M(s.profit), pct(s.roi)))
+    end
+    add(string.format("Безубыточность выкупа: %s за шт", M(s.breakEven)))
+
+    -- что сделать, чтобы стало реально
+    if v.code ~= "go" then
+      if v.maxHoldPrice and v.maxHoldPrice > 0 then
+        add(string.format("|cffffd100Чтобы удержание было реальным:|r цена не выше ~%s (выше продажи не успевают за новыми лотами)", M(v.maxHoldPrice)))
+      elseif v.maxHoldPrice == 0 then
+        add("|cffffd100Удержание нереально при любой цене:|r конкуренты выставляют больше, чем рынок покупает.")
+      end
+      if v.cashNeeded and budget and v.cashNeeded > budget then
+        add(string.format("|cffffd100Нужен бюджет:|r %s (не хватает %s)", M(v.cashNeeded), M(v.cashNeeded - budget)))
+      end
+      if best then
+        add(string.format("|cffffd100Лучшая цена по расчёту:|r %s — прибыль %s", M(best.sell),
+          M(best.liq and best.liq.profit or best.profit)))
+      end
     end
   else
-    add("|cffff6666Выгодного выкупа нет|r при текущих настройках (бюджет, мин. ROI, цена продажи, горизонт).")
-    local failing = 0
-    for _, x in ipairs(scenarios) do if x.liq and x.liq.fails then failing = failing + 1 end end
-    if failing > 0 then
-      add("Конкуренты выставляют товар быстрее, чем он продаётся по вашей цене: удержать цену не выйдет.")
+    add("|cffffd100Введите «Мою цену»|r — аддон посчитает, стоит ли выкупать всё дешевле неё и сможете ли вы её удержать.")
+    if best then
+      add(string.format("Подсказка: лучшая цена по расчёту |cff33ff33%s|r — выкуп до %s, прибыль %s",
+        M(best.sell), M(best.maxBuy), M(best.liq and best.liq.profit or best.profit)))
     end
-    if median then
-      add("Подсказка: попробуйте задать «Продавать по» около медианы Auctionator: " .. M(median))
+  end
+
+  -- ===== таблица вариантов цены =====
+  add("")
+  add("|cffaaaaaaВарианты цены (выкупаем всё дешевле, ставим на 1м ниже следующего лота):|r")
+  add({ color = "|cffffd100", cols = { "Цена", "Выкуп, шт", "Вложения", "Удерж./день", "Прибыль", "ROI", "Дней", "Вердикт" } })
+  local shown = 0
+  for i, s in ipairs(scenarios) do
+    if s.sellSource ~= "none" then
+      if shown >= 12 then
+        add(string.format("|cffaaaaaa... ещё %d вариантов|r", #scenarios - i + 1))
+        break
+      end
+      local v = s.verdict
+      local color = ({ go = "|cffffffff", risky = "|cffffaa00", no = "|cffff6666", unknown = "|cffaaaaaa" })[v.code]
+      if s == best then color = "|cff33ff33" end
+      local l = s.liq
+      local profit = l and not l.fails and l.profit or s.profit
+      local roi = l and not l.fails and l.roi or s.roi
+      add({ color = color, cols = {
+        M(s.sell), tostring(s.qty), M(v.cashNeeded or s.investment),
+        v.dailyDefend and M(v.dailyDefend) or "—",
+        (l and l.fails) and "—" or M(profit), (l and l.fails) and "—" or pct(roi),
+        (l and not l.fails) and string.format("%.1f", l.days) or "—",
+        ({ go = "стоит", risky = "риск", no = "нет", unknown = "?" })[v.code],
+      } })
+      shown = shown + 1
     end
   end
   UI.Render(lines)
@@ -382,8 +417,8 @@ local function Build()
   f.budget = Input(f, 236, -88, 100, "Сколько максимум готовы потратить на выкуп. Пусто — всё золото персонажа. Формат: 1500 или 1500з 20с.")
   Label(f, "Мин. ROI, %", 362, -74)
   f.minRoi = Input(f, 362, -88, 60, "Не рекомендовать сделки с доходностью ниже этого процента.")
-  Label(f, "Продавать по", 448, -74)
-  f.sell = Input(f, 448, -88, 140, "Своя цена продажи за штуку. Пусто — на 1 медь ниже первого лота, который не выкупаем.")
+  Label(f, "Моя цена", 448, -74)
+  f.sell = Input(f, 448, -88, 140, "Ваша цена за штуку. Аддон выкупает все чужие лоты дешевле неё и считает, сможете ли вы её удержать.")
 
   -- ручной режим, ряд 2
   Label(f, "Купить шт (без скана)", 14, -114)

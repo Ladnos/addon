@@ -22,7 +22,7 @@ local function obj()
     return nil
   end })
 end
-G.CreateFrame = function() return obj() end
+G.CreateFrame = function(_, name) local o = obj(); if name then G[name] = o end; return o end
 G.UIParent = obj(); G.UISpecialFrames = {}; G.tinsert = table.insert
 G.GameTooltip = obj()
 G.time = os.time; G.date = os.date
@@ -79,6 +79,10 @@ local realTime = os.time
 G.time = function() return realTime() + 7200 end
 G.SlashCmdList.PEREKUP("scan")
 
+-- основной режим: своя цена
+G.PerekupFrame.sell:SetText("6с")
+G.PerekupFrame.inflow:SetText("20")
+ns.UI.Recalc()
 local function flat(l) return type(l) == "table" and table.concat(l.cols, " | ") or l end
 for _, l in ipairs(captured) do print(flat(l)) end
 assert(#captured > 5, "вывод пустой")
