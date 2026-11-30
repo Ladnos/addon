@@ -123,29 +123,44 @@ function Data.IsAuctionOpen()
 end
 
 local function finishCommodity(itemID)
-  local lots = {}
+  local lots = { ownQty = 0 }
   local n = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
     if r and r.unitPrice and r.quantity then
       -- свои лоты не выкупаем
-      local q = r.quantity - (r.numOwnerItems or 0)
+      local mine = r.numOwnerItems or 0
+      local q = r.quantity - mine
       if q > 0 then lots[#lots + 1] = { price = r.unitPrice, qty = q } end
+      if mine > 0 then
+        lots.ownQty = lots.ownQty + mine
+        lots.ownMin = math.min(lots.ownMin or r.unitPrice, r.unitPrice)
+      end
     end
   end
   return lots
 end
 
 local function finishItem(itemKey)
-  local lots = {}
+  local lots = { ownQty = 0 }
   local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-    if r and r.buyoutAmount and not r.containsOwnerItem then
+    if r and r.buyoutAmount then
       local q = r.quantity or 1
       if q < 1 then q = 1 end
       -- buyoutAmount у предметов (не товаров) — цена всего лота
-      lots[#lots + 1] = { price = math.floor(r.buyoutAmount / q + 0.5), qty = q }
+      local unit = math.floor(r.buyoutAmount / q + 0.5)
+      if r.auctionID then
+        Data.auctionIndex = Data.auctionIndex or {}
+        Data.auctionIndex[r.auctionID] = { itemID = itemKey.itemID, qty = q }
+      end
+      if r.containsOwnerItem then
+        lots.ownQty = lots.ownQty + q
+        lots.ownMin = math.min(lots.ownMin or unit, unit)
+      else
+        lots[#lots + 1] = { price = unit, qty = q }
+      end
     end
   end
   return lots
@@ -240,7 +255,7 @@ function Data.RecordScan(itemID, lots)
   -- снимки чаще раза в 5 минут не сохраняем: для оценки продаж нужен промежуток
   local now = time()
   if #list > 0 and now - (list[#list].t or 0) < 300 then return end
-  list[#list + 1] = { t = now, levels = levels }
+  list[#list + 1] = { t = now, levels = levels, own = lots.ownQty or 0 }
   while #list > MAX_SNAPS do table.remove(list, 1) end
   PerekupDB.snaps[key] = list
 end
@@ -314,16 +329,67 @@ function Data.TSMSales(itemID)
   return nil
 end
 
--- Лучшая доступная оценка продаж в день: TSM -> сканы -> история Auctionator.
--- Возвращает продаж/день, новых лотов/день (может быть nil), описание источника.
+-- Лучшая доступная оценка продаж и новых лотов в день.
+-- Продажи: TSM -> ваши сканы -> история Auctionator. Новые лоты: ваши сканы -> история Auctionator.
+-- Возвращает продаж/день, новых лотов/день (nil, если неизвестно), источник продаж, источник новых лотов.
 function Data.SalesEstimate(itemID, link)
   local snapV, snapW, hours = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
+  local histV, histDays, histW = ns.Calc.SalesFromAvailability(Data.AuctionatorAvailabilitySeries(itemID, link))
+  local snapSrc = hours and string.format("по вашим сканам за %.0f ч", hours)
+  local histSrc = histDays and string.format("по истории Auctionator за %d дн., нижняя оценка", histDays)
+  local V, srcV
   local tsm = Data.TSMSales(itemID)
-  if tsm then return tsm, snapW, "TSM, регион" end
-  if snapV then return snapV, snapW, string.format("по сканам за %.0f ч", hours) end
-  local v, days = ns.Calc.SalesFromAvailability(Data.AuctionatorAvailabilitySeries(itemID, link))
-  if v then return v, nil, string.format("по истории Auctionator за %d дн., нижняя оценка", days) end
-  return nil, nil, nil
+  if tsm then V, srcV = tsm, "TSM, регион"
+  elseif snapV then V, srcV = snapV, snapSrc
+  elseif histV then V, srcV = histV, histSrc end
+  local W, srcW
+  if snapW then W, srcW = snapW, snapSrc
+  elseif histW then W, srcW = histW, histSrc end
+  return V, W, srcV, srcW
+end
+
+-- ---------- полная база Auctionator (для списка идей) ----------
+
+-- Все itemID, по которым у Auctionator есть данные (только обычные ключи-числа: товары и простые предметы).
+function Data.AuctionatorItemIDs()
+  local ids = {}
+  local dbObj = Auctionator and Auctionator.Database
+  local raw = dbObj and (dbObj.db or dbObj.database)
+  if type(raw) ~= "table" then return ids end
+  for key in pairs(raw) do
+    local id = tonumber(key)
+    if id then ids[#ids + 1] = id end
+  end
+  return ids
+end
+
+-- Дневная история товара: { {price=, available=}, ... } от старых к новым.
+function Data.AuctionatorDays(itemID)
+  if not (Auctionator and Auctionator.Database and Auctionator.Database.GetPriceHistory) then return {} end
+  local ok, history = pcall(Auctionator.Database.GetPriceHistory, Auctionator.Database, tostring(itemID))
+  if not ok or type(history) ~= "table" then return {} end
+  local days = {}
+  for i, day in ipairs(history) do
+    if type(day) == "table" then
+      days[#days + 1] = { order = tonumber(day.rawDay) or -i, price = day.minSeen or day.price, available = day.available }
+    end
+  end
+  table.sort(days, function(a, b) return a.order < b.order end)
+  return days
+end
+
+-- Вызвать fn после полного скана Auctionator (если удаётся подцепиться к его базе).
+function Data.HookAuctionatorScan(fn)
+  local dbObj = Auctionator and Auctionator.Database
+  if not dbObj then return false end
+  local hooked = false
+  for _, method in ipairs({ "ProcessScan", "ProcessFullScan" }) do
+    if type(dbObj[method]) == "function" then
+      hooksecurefunc(dbObj, method, function() fn() end)
+      hooked = true
+    end
+  end
+  return hooked
 end
 
 function Data.PlayerMoney()

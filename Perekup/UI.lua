@@ -8,6 +8,7 @@ local M = Calc.FormatMoney
 local state = Model.state
 local frame
 local activeTab = "details"
+local ledgerDays = 7
 
 local function db() return PerekupDB end
 local function pct(x) return string.format("%.0f%%", (x or 0) * 100) end
@@ -117,18 +118,47 @@ local function fontString(i)
   return fs
 end
 
+local function rowButton(i)
+  local b = frame.rowPool[i]
+  if not b then
+    b = CreateFrame("Button", nil, frame.scrollChild)
+    b:SetHeight(LINE_H)
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.12)
+    frame.rowPool[i] = b
+  end
+  b:Show()
+  return b
+end
+
 function UI.Render(lines)
-  local used, y = 0, -2
+  local used, usedRows, y = 0, 0, -2
   local width = frame.scrollChild:GetWidth() - 4
   for _, line in ipairs(lines) do
     if type(line) == "table" then
+      local xs = line.x or COLS
       for c, text in ipairs(line.cols) do
         used = used + 1
         local fs = fontString(used)
         fs:ClearAllPoints()
-        fs:SetPoint("TOPLEFT", 2 + COLS[c], y)
+        fs:SetPoint("TOPLEFT", 2 + xs[c], y)
         fs:SetWidth(0)
         fs:SetText((line.color or "") .. text .. "|r")
+      end
+      if line.onClick then
+        usedRows = usedRows + 1
+        local b = rowButton(usedRows)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", 0, y + 1)
+        b:SetPoint("RIGHT", frame.scrollChild, "RIGHT", 0, 0)
+        b:SetScript("OnClick", line.onClick)
+        b:SetScript("OnEnter", line.tooltip and function(self)
+          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+          GameTooltip:SetText(line.tooltip, 1, 1, 1, 1, true)
+          GameTooltip:Show()
+        end or nil)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
       end
       y = y - LINE_H
     else
@@ -142,6 +172,7 @@ function UI.Render(lines)
     end
   end
   for i = used + 1, #frame.pool do frame.pool[i]:Hide() end
+  for i = usedRows + 1, #frame.rowPool do frame.rowPool[i]:Hide() end
   frame.scrollChild:SetHeight(-y + 10)
 end
 
@@ -163,8 +194,13 @@ local function detailLines(r)
       M(r.levels[1].price), M(r.levels[#r.levels].price)))
   end
   if r.V0 then
-    add(string.format("Рынок: продаётся %.1f шт/день по %s, конкуренты выставляют %.1f шт/день%s",
-      r.V0, M(r.refPrice), r.W, r.salesSource and (" (" .. r.salesSource .. ")") or ""))
+    add(string.format("Продаётся: %.1f шт/день по %s%s", r.V0, M(r.refPrice),
+      r.salesSource and (" (" .. r.salesSource .. ")") or ""))
+    if r.inflowUnknown then
+      add("|cffffaa00Новые лоты конкурентов: неизвестно.|r Кликните товар на аукционе ещё раз минут через 5–10 (лучше через несколько часов) или сделайте полный скан Auctionator на следующий день.")
+    else
+      add(string.format("Конкуренты выставляют: %.1f шт/день%s", r.W, r.inflowSource and (" (" .. r.inflowSource .. ")") or ""))
+    end
   else
     add("|cffffaa00Продажи в день неизвестны:|r впишите их в «Настройках» или сканируйте товар несколько раз с перерывом.")
   end
@@ -172,6 +208,11 @@ local function detailLines(r)
     (r.money and r.cap and r.cap > 0 and r.cap < r.money) and (" (лимит трат; у персонажа " .. M(r.money) .. ")")
     or (r.money and " (всё золото персонажа)" or "")))
   if r.avail then add(string.format("Обычно на аукционе висит ~%d шт (по истории Auctionator)", r.avail)) end
+  if r.ownQty > 0 then
+    add(string.format("|cff66ccffВаши лоты на аукционе: %d шт%s.|r Их не выкупаем, они продаются вместе с выкупленными по выбранной цене. " ..
+      "Их стоимость: %s за шт (%s).", r.ownQty, r.ownMin and (", от " .. M(r.ownMin)) or "", M(r.ownCost),
+      r.ownCostManual and "из настроек" or "сколько выручили бы по обычной цене; свою можно задать в «Настройках»"))
+  end
 
   if r.s then
     local s, l, v = r.s, r.l, r.v
@@ -183,6 +224,10 @@ local function detailLines(r)
     end
     add("")
     add(string.format("Выкупить сейчас: %d шт дешевле %s на %s (средняя %s)", s.qty, M(r.sell), M(s.cost), M(s.avgBuy)))
+    if s.ownQty > 0 then
+      add(string.format("Продавать всего: %d шт (%d выкупленных + %d ваших)%s", s.sellQty, s.qty, s.ownQty,
+        (r.ownMin and r.ownMin ~= r.sell) and (" — переставьте свои лоты на " .. M(r.sell)) or ""))
+    end
     add(string.format("Депозит за выставление: %s (вернётся при продаже)", M(s.deposit)))
     if s.equalQty > 0 then
       add(string.format("По этой же цене уже висит %d шт конкурентов — они продаются наравне с вами", s.equalQty))
@@ -243,6 +288,86 @@ local function variantLines(r)
     end
   end
   if shown == 0 then add("Вариантов нет: на рынке один ценовой уровень.") end
+  return lines
+end
+
+local IDEA_X = { 0, 190, 262, 334, 392, 464, 550 }
+local requested = {}
+
+local function ideaLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  local I = ns.Ideas
+  add("|cffaaaaaaГрубая оценка по дневной истории Auctionator: сейчас дешевле обычного, продаётся быстрее, чем выставляется. " ..
+    "Точный расчёт — после клика по строке и скана лотов на аукционе.|r")
+  if I.running then
+    add(string.format("Проверяю базу Auctionator: %d из %d...", I.checked, I.total))
+    return lines
+  end
+  if #I.list == 0 then
+    add(I.time and "Перспективных товаров не нашлось при текущих настройках (бюджет, мин. ROI, горизонт)."
+      or "Сделайте полный скан в Auctionator — список появится сам. Или нажмите «Найти идеи».")
+    return lines
+  end
+  add(string.format("|cffaaaaaaОбновлено в %s, проверено %d товаров.|r", date("%H:%M", I.time), I.checked))
+  add({ color = "|cffffd100", x = IDEA_X, cols = { "Товар", "Сейчас", "Обычно", "Прод./д", "Продавать", "Прибыль≈", "Вердикт" } })
+  for _, it in ipairs(I.list) do
+    local name, link = ((C_Item and C_Item.GetItemInfo) or GetItemInfo)(it.itemID)
+    if not name and not requested[it.itemID] and C_Item and C_Item.RequestLoadItemDataByID then
+      requested[it.itemID] = true
+      C_Item.RequestLoadItemDataByID(it.itemID)
+    end
+    local color = ({ go = "|cffffffff", risky = "|cffffaa00" })[it.verdict] or "|cffaaaaaa"
+    add({ color = color, x = IDEA_X, cols = {
+      name or ("item:" .. it.itemID), M(it.current), M(it.median), string.format("%.1f", it.salesPerDay),
+      M(it.price), M(it.profit), ({ go = "стоит", risky = "риск", unknown = "?" })[it.verdict] or "",
+    },
+      tooltip = string.format("Сейчас на аукционе ~%d шт, выкуп ≈ %s. Новых лотов ≈ %.1f/день. Клик — открыть подробный расчёт.",
+        it.qty, M(it.cost), it.inflowPerDay or 0),
+      onClick = function()
+        activeTab = "details"
+        UI.SetItem(link or tostring(it.itemID))
+      end,
+    })
+  end
+  return lines
+end
+
+local LEDGER_X = { 0, 170, 236, 316, 382, 462, 546 }
+
+local function ledgerLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  local sum = ns.Ledger.Summary(ledgerDays or nil)
+  local t = sum.total
+  local period = ({ [1] = "за сутки", [7] = "за 7 дней", [30] = "за 30 дней" })[ledgerDays] or "за всё время"
+  add(string.format("|cffffd100Прибыль по проданному %s:|r %s%s|r", period,
+    t.realized >= 0 and "|cff33ff33" or "|cffff6666", M(t.realized)))
+  add(string.format("Потрачено на выкуп %s (%d шт), депозиты %s, получено с продаж %s (%d шт)",
+    M(t.spent), t.bought, M(t.deposits), M(t.income), t.sold))
+  add(string.format("Ещё не продано: %d шт на %s по закупке. Деньги сейчас: %s",
+    t.bought - t.sold > 0 and (t.bought - t.sold) or 0, M(t.stockValue), M(t.profit)))
+  add("")
+  if #sum.order == 0 then
+    add("Пока пусто. Аддон записывает покупки товара, открытого в окне Перекупа, и всё по отслеживаемым товарам: " ..
+      "выкуп, депозиты при выставлении и продажи. Продажи записываются, когда вы открываете почту с письмами «Аукцион: продано».")
+  else
+    add({ color = "|cffffd100", x = LEDGER_X, cols = { "Товар", "Куплено", "Потрачено", "Продано", "Получено", "В запасе", "Прибыль" } })
+    for _, it in ipairs(sum.order) do
+      add({ color = it.realized >= 0 and "|cffffffff" or "|cffff8888", x = LEDGER_X, cols = {
+        it.name or ("item:" .. it.itemID), tostring(it.bought), M(it.spent), tostring(it.sold), M(it.income),
+        it.stock .. " шт", M(it.realized),
+      },
+        tooltip = string.format("Средняя закупка %s, депозиты %s. В запасе на %s. Клик — открыть товар.",
+          M(it.avgBuy), M(it.deposits), M(it.stockValue)),
+        onClick = function() activeTab = "details"; UI.SetItem(tostring(it.itemID)) end,
+      })
+    end
+  end
+  add("")
+  add("|cffaaaaaaПрибыль по проданному = получено с почты − закупка проданных штук по средней цене − депозиты. " ..
+    "«Деньги сейчас» = получено − всё потраченное: станет плюсом, когда распродадите запас. " ..
+    "Продажи записываются, когда вы открываете почту в игре.|r")
   return lines
 end
 
@@ -317,6 +442,20 @@ function UI.Refresh()
     UI.Render(r.status == "ok" and detailLines(r) or { "Здесь появится разбор расчёта после скана." })
   elseif activeTab == "variants" then
     UI.Render(r.status == "ok" and variantLines(r) or { "Здесь появятся варианты цены после скана." })
+  elseif activeTab == "ideas" then
+    UI.Render(ideaLines())
+  elseif activeTab == "ledger" then
+    UI.Render(ledgerLines())
+  end
+  frame.ideasBtn:SetShown(activeTab == "ideas")
+  frame.ledgerBar:SetShown(activeTab == "ledger")
+  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas")
+  if activeTab == "ledger" then
+    for _, b in ipairs(frame.periodBtns) do
+      if b.days == ledgerDays then b:LockHighlight() else b:UnlockHighlight() end
+    end
+    frame.trackBtn:SetEnabled(state.itemID ~= nil)
+    frame.trackBtn:SetText(ns.Ledger.IsTracked(state.itemID) and "Не отслеживать товар" or "Отслеживать товар")
   end
 
   local src = ({ scan = "Скан", auction = "Данные аукциона", manual = "Ручной режим" })[r.lotsSource or ""]
@@ -363,6 +502,7 @@ local function BuildSettings(parent)
   reset:SetPoint("TOPLEFT", 448, -104)
 
   Label(p, "Без скана (ручной режим)", 0, -140, "GameFontNormal")
+  field("ownCost", "Мои лоты стоят мне", 362, -162, 100, "Во сколько вам обошлась одна штука, которую вы уже выставили. Пусто — сколько вы выручили бы по обычной цене.", money, M)
   field("manualQty", "Купить шт", 0, -162, 80, "Сколько штук купить, если аукцион не сканировали.", num, fmt)
   field("manualBuyPrice", "по цене", 110, -162, 100, "Цена закупки за штуку. Пусто — мин. цена Auctionator.", money, M)
   local clear = Button(p, "Забыть скан", 120, function()
@@ -384,6 +524,7 @@ local function BuildSettings(parent)
   check("ahPanel", "Показывать краткий вердикт рядом с окном аукциона", -228)
   check("followAuction", "Брать товар, выбранный в окне аукциона", -252)
   check("autoScan", "Сканировать сразу, когда товар выбран в окне Перекупа при открытом аукционе", -276)
+  check("ideasAfterScan", "Искать идеи после полного скана Auctionator", -300)
 
   p.load = function() for _, f in ipairs(fields) do f.load() end end
   p:SetScript("OnShow", p.load)
@@ -489,10 +630,11 @@ local function Build()
 
   -- вкладки
   f.tabs = {}
-  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты цены" }, { "settings", "Настройки" } }
+  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты цены" }, { "ideas", "Идеи" },
+    { "ledger", "Доход" }, { "settings", "Настройки" } }
   for i, t in ipairs(tabDefs) do
-    local b = Button(f, t[2], 130, function() activeTab = t[1]; UI.Refresh() end)
-    b:SetPoint("TOPLEFT", 14 + (i - 1) * 134, -220)
+    local b = Button(f, t[2], 120, function() activeTab = t[1]; UI.Refresh() end)
+    b:SetPoint("TOPLEFT", 14 + (i - 1) * 124, -220)
     f.tabs[t[1]] = b
   end
 
@@ -503,7 +645,25 @@ local function Build()
   local child = CreateFrame("Frame", nil, scroll)
   child:SetSize(630, 300)
   scroll:SetScrollChild(child)
-  f.scroll, f.scrollChild, f.pool = scroll, child, {}
+  f.scroll, f.scrollChild, f.pool, f.rowPool = scroll, child, {}, {}
+  f.ideasBtn = Button(f, "Найти идеи", 120, function() ns.Ideas.Run() end)
+  f.ideasBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+  -- панель вкладки «Доход»: период и отслеживание текущего товара
+  f.ledgerBar = CreateFrame("Frame", nil, f)
+  f.ledgerBar:SetSize(440, 22)
+  f.ledgerBar:SetPoint("BOTTOMRIGHT", -14, 6)
+  local periods = { { 1, "День" }, { 7, "Неделя" }, { 30, "Месяц" }, { false, "Всё" } }
+  f.periodBtns = {}
+  for i, pdef in ipairs(periods) do
+    local b = Button(f.ledgerBar, pdef[2], 64, function() ledgerDays = pdef[1]; UI.Refresh() end)
+    b:SetPoint("LEFT", (i - 1) * 66, 0)
+    b.days = pdef[1]
+    f.periodBtns[i] = b
+  end
+  f.trackBtn = Button(f.ledgerBar, "Отслеживать товар", 170, function()
+    if state.itemID then ns.Ledger.Track(state.itemID, not ns.Ledger.IsTracked(state.itemID)) end
+  end)
+  f.trackBtn:SetPoint("RIGHT", 0, 0)
   f.settings = BuildSettings(f)
 
   f.status = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -518,7 +678,17 @@ function UI.Init()
   frame = Build()
   local moneyWatch = CreateFrame("Frame")
   moneyWatch:RegisterEvent("PLAYER_MONEY")
-  moneyWatch:SetScript("OnEvent", function() UI.Refresh() end)
+  moneyWatch:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+  local pending = false
+  moneyWatch:SetScript("OnEvent", function(_, event)
+    if event == "GET_ITEM_INFO_RECEIVED" then
+      if activeTab ~= "ideas" or pending or not frame:IsShown() then return end
+      pending = true
+      C_Timer.After(0.5, function() pending = false; UI.Refresh() end)
+      return
+    end
+    UI.Refresh()
+  end)
   if db().lastItem then
     C_Timer.After(1, function()
       local id, link = Data.ResolveItem(db().lastItem)

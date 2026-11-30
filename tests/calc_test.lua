@@ -171,5 +171,66 @@ local sug2 = Calc.SuggestPrice(lvP, { cut = 0.05 })
 eq(sug2 and sug2.verdict.code, "unknown", "без данных — нельзя оценить, но цена есть")
 eq(Calc.SuggestPrice({}, {}), nil, "пустой рынок")
 
+-- новые лоты по истории
+local _, _, rise = Calc.SalesFromAvailability({ 100, 80, 90, 60 })
+eq(rise, 10 / 3, "новые лоты по росту остатков")
+-- неизвестный приток делает вердикт рискованным
+local scU = Calc.ForPrice(lvP, 12*G, { cut = 0.05 })
+local lU = Calc.Liquidity(scU, { salesPerDay = 4, refPrice = 10*G, elasticity = 1, horizonDays = 30 })
+eq(Calc.Verdict(scU, lU, { inflowUnknown = true }).code, "risky", "приток неизвестен — риск")
+
+-- идеи по истории Auctionator
+local hist = {}
+local av = { 40, 30, 35, 25, 30, 20, 25 }
+for i = 1, 7 do hist[i] = { price = (i == 7) and 8*G or 10*G, available = av[i] } end
+local idea = Calc.Idea(hist, { cut = 0.05, budget = 1000*G, horizonDays = 14 })
+eq(idea ~= nil, true, "идея посчитана")
+eq(idea.median, 10*G, "медиана цены")
+eq(idea.qty, 25, "объём сейчас")
+eq(idea.current, 8*G, "текущая цена")
+eq(idea.price > 9*G, true, "цена продажи выше закупки")
+eq(Calc.Idea({ { price = G, available = 1 } }, {}), nil, "мало истории")
+local ranked = Calc.RankIdeas({ { verdict = "risky", profit = 100 }, { verdict = "go", profit = 5 }, { verdict = "go", profit = 50 } })
+eq(ranked[1].profit, 50, "сначала «стоит» с большей прибылью")
+eq(ranked[3].verdict, "risky", "рискованные в конце")
+
+-- свои лоты
+local so = Calc.ForPrice(lvP, 12*G, { cut = 0.05, ownQty = 5, ownCost = 9*G })
+eq(so.qty, 10, "свои не выкупаем")
+eq(so.sellQty, 15, "продаём выкупленные + свои")
+eq(so.ownValue, 45*G, "стоимость своих")
+eq(so.profit, Calc.NetRevenue(12*G, 15, 0.05) - so.cost - 45*G, "прибыль с учётом своих")
+local lo = Calc.Liquidity(so, { salesPerDay = 4, refPrice = 10*G, elasticity = 0, horizonDays = 30 })
+eq(math.floor(lo.days * 100 + 0.5), 375, "свои удлиняют распродажу (15/4)")
+local onlyOwn = Calc.ForPrice(Calc.Levels({ {price=20*G, qty=3} }), 12*G, { ownQty = 5, ownCost = 9*G })
+eq(Calc.Verdict(onlyOwn, nil, {}).reasons[1] ~= "дешевле этой цены лотов нет — выкупать нечего", true, "только свои — есть что продавать")
+local so2 = Calc.SuggestPrice(Calc.Levels({ {price=20*G, qty=3} }), { cut = 0.05, ownQty = 5, ownCost = 9*G,
+  liq = { salesPerDay = 4, refPrice = 10*G, elasticity = 1, horizonDays = 30 }, verdict = { salesPerDay = 4, refPrice = 10*G, elasticity = 1 } })
+eq(so2 ~= nil, true, "цена предлагается и без выкупа, если есть свои лоты")
+-- поток: свои проданные — продажи, свои выставленные — не конкуренты
+local fv, fw = Calc.EstimateFlow({
+  { t = 0, levels = { [10] = 10 }, own = 5 },
+  { t = 86400, levels = { [10] = 10 }, own = 2 },
+  { t = 172800, levels = { [10] = 10 }, own = 8 },
+})
+eq(fv, 1.5, "свои продажи учитываются")
+eq(fw, 0, "свои новые лоты не считаются конкурентами")
+
+-- учёт дохода
+local led = Calc.LedgerSummary({
+  { t = 100, kind = "buy", itemID = 1, name = "A", qty = 10, amount = 100*G },
+  { t = 110, kind = "deposit", itemID = 1, qty = 10, amount = 2*G },
+  { t = 200, kind = "sale", itemID = 1, qty = 6, amount = 90*G },
+  { t = 300, kind = "buy", itemID = 2, name = "B", qty = 1, amount = 5*G },
+})
+eq(led.items[1].profit, 90*G - 100*G - 2*G, "прибыль по товару")
+eq(led.items[1].stock, 4, "остаток в запасе")
+eq(led.items[1].avgBuy, 10*G, "средняя закупка")
+eq(led.total.profit, 90*G - 105*G - 2*G, "итог")
+eq(led.items[1].realized, 90*G - 6*10*G - 2*G, "прибыль по проданному")
+eq(led.items[1].stockValue, 4*10*G, "деньги в запасе")
+eq(led.order[1].itemID, 1, "сортировка по прибыли по проданному")
+eq(Calc.LedgerSummary({ { t = 1, kind = "sale", itemID = 1, qty = 1, amount = G } }, 10).total.income, 0, "фильтр по периоду")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

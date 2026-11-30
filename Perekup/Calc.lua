@@ -81,12 +81,21 @@ function Calc.Scenario(opts)
     end
   end
 
-  local net = Calc.NetRevenue(sell, qty, cut)
-  local fee = sell * qty - net
+  -- свои штуки уже на аукционе: не выкупаем, но продаём вместе с выкупленными.
+  -- Их стоимость (ownCost за шт) — сколько они стоят вам: по умолчанию 0, Model передаёт рыночную оценку.
+  local own = opts.ownQty or 0
+  local ownValue = own * (opts.ownCost or 0)
+  local sellQty = qty + own
+  local net = Calc.NetRevenue(sell, sellQty, cut)
+  local fee = sell * sellQty - net
   local deposit = depositPerUnit * qty
-  local profit = net - cost
+  local profit = net - cost - ownValue
+  local base = cost + ownValue
   return {
     qty = qty,
+    ownQty = own,
+    ownValue = ownValue,
+    sellQty = sellQty,
     cost = cost,
     avgBuy = qty > 0 and floor(cost / qty + 0.5) or 0,
     maxBuy = lastBought or 0,
@@ -94,13 +103,13 @@ function Calc.Scenario(opts)
     sellSource = sellSource,
     nextPrice = nextPrice,
     remainingQty = remainingQty,
-    gross = sell * qty,
+    gross = sell * sellQty,
     fee = fee,
     net = net,
     deposit = deposit,
     investment = cost + deposit,          -- сколько золота нужно на руках
     profit = profit,
-    roi = cost > 0 and profit / cost or 0,
+    roi = base > 0 and profit / base or 0,
     breakEven = Calc.BreakEven(cost, qty, cut),
     -- если не продастся и лот сгорит, депозит пропадает
     lossIfExpired = deposit,
@@ -114,7 +123,7 @@ function Calc.ForPrice(levels, P, opts)
   opts = opts or {}
   local s = Calc.Scenario({
     levels = levels, buyUpTo = P - 1, sell = P,
-    cut = opts.cut, depositPerUnit = opts.depositPerUnit,
+    cut = opts.cut, depositPerUnit = opts.depositPerUnit, ownQty = opts.ownQty, ownCost = opts.ownCost,
   })
   local equal, above, nextAbove = 0, 0, nil
   for _, lv in ipairs(levels) do
@@ -144,6 +153,8 @@ function Calc.AllScenarios(levels, opts)
       sell = opts.sell,
       cut = opts.cut,
       depositPerUnit = opts.depositPerUnit,
+      ownQty = opts.ownQty,
+      ownCost = opts.ownCost,
     })
     s.level = i
     s.affordable = not opts.budget or opts.budget <= 0 or s.investment <= opts.budget
@@ -185,7 +196,9 @@ end
 --    depositPerUnit, horizonDays (H, по умолчанию 7), cut.
 function Calc.Liquidity(s, p)
   local V0 = tonumber(p.salesPerDay)
-  if not V0 or V0 <= 0 or s.qty <= 0 or s.sellSource == "none" then return nil end
+  local Q = s.sellQty or s.qty
+  local ownValue = s.ownValue or 0
+  if not V0 or V0 <= 0 or Q <= 0 or s.sellSource == "none" then return nil end
   local cut = p.cut or 0.05
   local P0 = p.refPrice
   local e = p.elasticity or 1
@@ -206,13 +219,13 @@ function Calc.Liquidity(s, p)
     -- что будет, если всё же держать цену H дней и потом слить
     local defend = W * H
     local sold = V * H
-    local left = s.qty + defend - sold
+    local left = Q + defend - sold
     r.stressProfit = Calc.NetRevenue(S, floor(sold), cut) + Calc.NetRevenue(dumpPrice, floor(left), cut)
-      - s.cost - floor(defend * inflowPrice) - floor(dep * sold * H / (2 * d))
+      - s.cost - ownValue - floor(defend * inflowPrice) - floor(dep * sold * H / (2 * d))
     return r
   end
 
-  local T = s.qty / (V - W)
+  local T = Q / (V - W)
   local defendUnits = W * T
   local sold = V * T
   r.days = T
@@ -220,20 +233,20 @@ function Calc.Liquidity(s, p)
   r.defendCost = floor(defendUnits * inflowPrice + 0.5)
   r.lostDeposit = floor(dep * sold * T / (2 * d) + 0.5)
   r.revenue = Calc.NetRevenue(S, floor(sold + 0.5), cut)
-  r.profit = r.revenue - s.cost - r.defendCost - r.lostDeposit
+  r.profit = r.revenue - s.cost - ownValue - r.defendCost - r.lostDeposit
   r.profitPerDay = T > 0 and r.profit / T or r.profit
   r.peakCapital = s.investment + r.defendCost
-  r.roi = r.peakCapital > 0 and r.profit / r.peakCapital or 0
+  r.roi = (r.peakCapital + ownValue) > 0 and r.profit / (r.peakCapital + ownValue) or 0
 
   -- стресс: на день H (если не успели) сдаёмся и сливаем остаток по P0
   local h = math.min(T, H)
   local soldH = V * h
   local defendH = W * h
-  local leftH = s.qty + defendH - soldH
+  local leftH = Q + defendH - soldH
   r.stressProfit = Calc.NetRevenue(S, floor(soldH + 0.5), cut) + Calc.NetRevenue(dumpPrice, floor(leftH + 0.5), cut)
-    - s.cost - floor(defendH * inflowPrice + 0.5) - floor(dep * soldH * h / (2 * d) + 0.5)
+    - s.cost - ownValue - floor(defendH * inflowPrice + 0.5) - floor(dep * soldH * h / (2 * d) + 0.5)
   -- мгновенный обвал: сразу сливаем всё по P0
-  r.crashProfit = Calc.NetRevenue(dumpPrice, s.qty, cut) - s.cost
+  r.crashProfit = Calc.NetRevenue(dumpPrice, Q, cut) - s.cost - ownValue
   return r
 end
 
@@ -258,7 +271,9 @@ function Calc.EstimateFlow(snaps)
       end
       local selfBuyout = dt < 3600 and totalA > 0 and down > 0.4 * totalA
       if not selfBuyout then
-        sold, added, seconds = sold + down, added + up, seconds + dt
+        -- ваши проданные штуки — тоже продажи рынка; ваши новые лоты — не конкуренты
+        local ownDown = math.max(0, (a.own or 0) - (b.own or 0))
+        sold, added, seconds = sold + down + ownDown, added + up, seconds + dt
       end
     end
   end
@@ -290,17 +305,18 @@ end
 -- series — количество штук на аукционе по дням, от старых к новым.
 -- Уменьшение за день считаем продажами (это нижняя граница: новые лоты за тот же день его маскируют).
 -- Возвращает продаж/день и число дней или nil.
+-- Третьим значением — новые лоты в день: рост количества за день (тоже нижняя оценка).
 function Calc.SalesFromAvailability(series)
-  local drops, days = 0, 0
+  local drops, rises, days = 0, 0, 0
   for i = 2, #(series or {}) do
     local a, b = series[i - 1], series[i]
     if type(a) == "number" and type(b) == "number" then
       days = days + 1
-      if b < a then drops = drops + (a - b) end
+      if b < a then drops = drops + (a - b) else rises = rises + (b - a) end
     end
   end
   if days == 0 then return nil end
-  return drops / days, days
+  return drops / days, days, rises / days
 end
 
 -- Сколько можно потратить: золото персонажа, ограниченное лимитом трат (cap). Любое из двух может быть nil.
@@ -334,7 +350,11 @@ function Calc.Verdict(s, l, opts)
 
   v.maxHoldPrice = Calc.MaxHoldPrice(opts.salesPerDay, opts.inflowPerDay, opts.refPrice, opts.elasticity)
 
-  if s.qty == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
+  if s.qty == 0 and (s.ownQty or 0) == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
+  if l and opts.inflowUnknown then
+    risky = true
+    why("неизвестно, сколько лотов выставляют конкуренты: удержание посчитано без них")
+  end
 
   if l then
     if l.fails then
@@ -393,9 +413,11 @@ function Calc.SuggestPrice(levels, o)
   if not levels or #levels == 0 then return nil end
   o = o or {}
   local lp, vp = o.liq or {}, o.verdict or {}
-  local low, high = levels[1].price + 1, levels[#levels].price
+  local low = levels[1].price + 1
+  local high = math.max(levels[#levels].price, lp.refPrice or 0)
   local maxHold = Calc.MaxHoldPrice(lp.salesPerDay, lp.inflowPerDay, lp.refPrice, lp.elasticity)
-  if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2)) end
+  if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2))
+  elseif maxHold ~= 0 then high = high * 2 end
 
   local seen, cands = {}, {}
   local function addCand(p)
@@ -411,8 +433,9 @@ function Calc.SuggestPrice(levels, o)
   local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
   local best
   for _, P in ipairs(cands) do
-    local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget })
-    if sc.qty > 0 then
+    local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget,
+      ownQty = o.ownQty, ownCost = o.ownCost })
+    if sc.qty > 0 or (sc.ownQty or 0) > 0 then
       local l = Calc.Liquidity(sc, lp)
       local v = Calc.Verdict(sc, l, vp)
       local profit = (l and not l.fails) and l.profit or sc.profit
@@ -443,6 +466,103 @@ function Calc.SuggestPrice(levels, o)
   end
   best.reason = table.concat(parts, "; ")
   return best
+end
+
+-- Грубая оценка товара для списка идей — только по дневной истории Auctionator, без списка лотов.
+-- days: { {price = мин. цена дня, available = штук на аукционе}, ... } от старых к новым.
+-- Считаем, что весь текущий объём выкупается по средней между текущей ценой и медианой,
+-- и подбираем цену продажи так же, как Calc.SuggestPrice.
+-- o: cut, budget, minRoi, elasticity, horizonDays, depositPerUnit, durationDays, minDays (по умолчанию 3).
+function Calc.Idea(days, o)
+  o = o or {}
+  local prices, avail = {}, {}
+  for _, d in ipairs(days or {}) do
+    if type(d.price) == "number" and d.price > 0 then prices[#prices + 1] = d.price end
+    avail[#avail + 1] = d.available
+  end
+  if #prices < (o.minDays or 3) then return nil end
+  local P0 = Calc.Median(prices)
+  local cur = o.current or prices[#prices]
+  local V, nDays, W = Calc.SalesFromAvailability(avail)
+  if not V or V <= 0 then return nil end
+  local Q = avail[#avail]
+  if type(Q) ~= "number" or Q <= 0 then return nil end
+  local buy = floor((math.min(cur, P0) + math.max(cur, P0)) / 2 + 0.5)
+  local levels = { { price = buy, qty = Q } }
+  local liq = {
+    salesPerDay = V, refPrice = P0, elasticity = o.elasticity or 1, inflowPerDay = W,
+    durationDays = o.durationDays or 2, depositPerUnit = o.depositPerUnit or 0,
+    horizonDays = o.horizonDays or 7, cut = o.cut or 0.05,
+  }
+  local ver = {
+    budget = o.budget, minRoi = o.minRoi or 0, cut = o.cut or 0.05,
+    salesPerDay = V, inflowPerDay = W, refPrice = P0, elasticity = o.elasticity or 1,
+  }
+  local sug = Calc.SuggestPrice(levels, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget, liq = liq, verdict = ver })
+  if not sug then return nil end
+  return {
+    median = P0, current = cur, salesPerDay = V, inflowPerDay = W, days = nDays, qty = Q,
+    cost = sug.scenario.cost, price = sug.price, profit = sug.profit, verdict = sug.verdict.code,
+    sellDays = sug.liq and sug.liq.days, discount = P0 > 0 and (P0 - cur) / P0 or 0,
+  }
+end
+
+-- Отсортировать идеи: сначала «стоит», потом «рискованно», внутри — по прибыли.
+function Calc.RankIdeas(ideas)
+  local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
+  table.sort(ideas, function(a, b)
+    local ra, rb = rank[a.verdict] or 0, rank[b.verdict] or 0
+    if ra ~= rb then return ra > rb end
+    return a.profit > b.profit
+  end)
+  return ideas
+end
+
+-- ---------- учёт дохода ----------
+-- entries: { {t=, kind="buy"|"deposit"|"sale", itemID=, name=, qty=, amount=}, ... }, amount всегда >= 0.
+-- buy — потрачено на выкуп, deposit — уплачен депозит при выставлении,
+-- sale — получено с почты за продажу (выручка минус комиссия плюс возвращённый депозит).
+-- Возвращает { items = { [itemID] = {...} }, order = {...}, total = {...} } за период с since (или за всё время).
+function Calc.LedgerSummary(entries, since)
+  local items, order = {}, {}
+  local total = { spent = 0, income = 0, deposits = 0, profit = 0, bought = 0, sold = 0 }
+  for _, e in ipairs(entries or {}) do
+    if not since or (e.t or 0) >= since then
+      local it = items[e.itemID]
+      if not it then
+        it = { itemID = e.itemID, name = e.name, bought = 0, spent = 0, sold = 0, income = 0, deposits = 0 }
+        items[e.itemID] = it
+        order[#order + 1] = it
+      end
+      it.name = it.name or e.name
+      local amount, qty = e.amount or 0, e.qty or 0
+      if e.kind == "buy" then
+        it.bought, it.spent = it.bought + qty, it.spent + amount
+        total.bought, total.spent = total.bought + qty, total.spent + amount
+      elseif e.kind == "deposit" then
+        it.deposits = it.deposits + amount
+        total.deposits = total.deposits + amount
+      elseif e.kind == "sale" then
+        it.sold, it.income = it.sold + qty, it.income + amount
+        total.sold, total.income = total.sold + qty, total.income + amount
+      end
+    end
+  end
+  total.realized, total.stockValue = 0, 0
+  for _, it in ipairs(order) do
+    it.profit = it.income - it.spent - it.deposits          -- деньги: пришло минус ушло
+    it.stock = math.max(0, it.bought - it.sold)
+    it.avgBuy = it.bought > 0 and floor(it.spent / it.bought + 0.5) or 0
+    -- прибыль по проданному: выручка минус закупка проданных штук (по средней) минус депозиты
+    local soldCost = it.bought > 0 and math.min(it.sold, it.bought) * it.avgBuy or 0
+    it.realized = it.income - soldCost - it.deposits
+    it.stockValue = it.stock * it.avgBuy
+    total.realized = total.realized + it.realized
+    total.stockValue = total.stockValue + it.stockValue
+  end
+  total.profit = total.income - total.spent - total.deposits
+  table.sort(order, function(a, b) return a.realized > b.realized end)
+  return { items = items, order = order, total = total }
 end
 
 -- Медиана списка чисел.

@@ -6,12 +6,13 @@ local Model = {}
 ns.Model = Model
 
 -- Текущий товар и его лоты.
-Model.state = { itemID = nil, link = nil, lots = nil, lotsSource = nil, scanTime = nil, manualSell = nil }
+Model.state = { itemID = nil, link = nil, lots = nil, lotsSource = nil, scanTime = nil, manualSell = nil, ownQty = 0, ownMin = nil }
 local state = Model.state
 
 function Model.SetItem(itemID, link)
   if itemID ~= state.itemID then
     state.lots, state.lotsSource, state.scanTime, state.manualSell = nil, nil, nil, nil
+    state.ownQty, state.ownMin = 0, nil
   end
   state.itemID, state.link = itemID, link or state.link
 end
@@ -19,6 +20,7 @@ end
 function Model.SetLots(itemID, lots, source)
   if itemID ~= state.itemID then return end
   state.lots, state.lotsSource, state.scanTime = lots, source or "scan", time()
+  state.ownQty, state.ownMin = lots.ownQty or 0, lots.ownMin
   Data.RecordScan(itemID, lots)
 end
 
@@ -80,11 +82,20 @@ function Model.Compute()
   for _, lv in ipairs(levels) do r.total = r.total + lv.qty end
 
   -- ликвидность
-  local estV, estW, estSource = Data.SalesEstimate(state.itemID, state.link)
+  local estV, estW, srcV, srcW = Data.SalesEstimate(state.itemID, state.link)
   r.V0 = db.salesPerDay or estV
-  r.W = db.inflowPerDay or estW or 0
-  r.salesSource = db.salesPerDay and "вручную" or estSource
+  r.W = db.inflowPerDay or estW
+  r.inflowUnknown = r.W == nil
+  r.W = r.W or 0
+  r.salesSource = db.salesPerDay and "вручную" or srcV
+  r.inflowSource = db.inflowPerDay and "вручную" or srcW
   r.refPrice = r.median or r.aPrice or levels[1].price
+  -- свои лоты: не выкупаем, продаём вместе с выкупленными. Их стоимость — сколько вы выручили бы
+  -- по обычной цене (можно задать свою в настройках).
+  r.ownQty, r.ownMin = state.ownQty or 0, state.ownMin
+  r.ownCost = db.ownCost or math.floor(r.refPrice * (1 - cut) + 0.5)
+  r.ownCostManual = db.ownCost ~= nil
+  local own = { ownQty = r.ownQty, ownCost = r.ownCost }
   local _, durDays = Model.Duration()
   local liqParams = {
     salesPerDay = r.V0, refPrice = r.refPrice, elasticity = db.elasticity or 1, inflowPerDay = r.W,
@@ -93,10 +104,12 @@ function Model.Compute()
   local verdictOpts = {
     budget = r.budget, minRoi = db.minRoi or 0, cut = cut,
     salesPerDay = r.V0, inflowPerDay = r.W, refPrice = r.refPrice, elasticity = db.elasticity or 1,
+    inflowUnknown = r.inflowUnknown,
   }
 
   -- варианты цены (на 1м ниже следующего лота)
-  r.scenarios = Calc.AllScenarios(levels, { cut = cut, depositPerUnit = deposit, budget = r.budget })
+  r.scenarios = Calc.AllScenarios(levels, { cut = cut, depositPerUnit = deposit, budget = r.budget,
+    ownQty = own.ownQty, ownCost = own.ownCost })
   for _, s in ipairs(r.scenarios) do
     s.liq = Calc.Liquidity(s, liqParams)
     if s.sellSource ~= "none" then s.verdict = Calc.Verdict(s, s.liq, verdictOpts) end
@@ -105,6 +118,7 @@ function Model.Compute()
   -- подбор цены
   r.sug = Calc.SuggestPrice(levels, {
     cut = cut, depositPerUnit = deposit, budget = r.budget, liq = liqParams, verdict = verdictOpts,
+    ownQty = own.ownQty, ownCost = own.ownCost,
   })
   if state.manualSell then
     r.sell, r.suggested = state.manualSell, false
@@ -113,7 +127,8 @@ function Model.Compute()
   end
 
   if r.sell then
-    r.s = Calc.ForPrice(levels, r.sell, { cut = cut, depositPerUnit = deposit, budget = r.budget })
+    r.s = Calc.ForPrice(levels, r.sell, { cut = cut, depositPerUnit = deposit, budget = r.budget,
+      ownQty = own.ownQty, ownCost = own.ownCost })
     r.l = Calc.Liquidity(r.s, liqParams)
     r.v = Calc.Verdict(r.s, r.l, verdictOpts)
     -- прибыль для показа: с удержанием, если его можно посчитать
@@ -150,4 +165,14 @@ function Model.ShortReason(r)
     return r.v.reasons[1] and ("Риск: " .. r.v.reasons[1]) or "Цену можно удержать, денег хватает"
   end
   return r.v.reasons[1] or ""
+end
+
+-- Параметры для списка идей из настроек.
+function Model.IdeaOptions()
+  local db = PerekupDB
+  local _, durDays = Model.Duration()
+  return {
+    cut = db.cut or 0.05, budget = Calc.Budget(Data.PlayerMoney(), db.spendCap), minRoi = db.minRoi or 0,
+    elasticity = db.elasticity or 1, horizonDays = db.horizon or 7, durationDays = durDays,
+  }
 end

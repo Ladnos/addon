@@ -2,7 +2,7 @@
 local ADDON, ns = ...
 local UI = ns.UI
 
-local defaults = { cut = 0.05, minRoi = 0, horizon = 7, elasticity = 1, durationHours = 48, autoScan = true, ahPanel = true, followAuction = true }
+local defaults = { cut = 0.05, minRoi = 0, horizon = 7, elasticity = 1, durationHours = 48, autoScan = true, ahPanel = true, followAuction = true, ideasAfterScan = true }
 
 local function print_(msg) print("|cff33ff99Перекуп:|r " .. msg) end
 
@@ -43,11 +43,14 @@ SlashCmdList.PEREKUP = function(msg)
     UI.Toggle()
   elseif lower == "scan" or lower == "скан" then
     UI.Show(); UI.Scan()
+  elseif lower == "ideas" or lower == "идеи" then
+    UI.ShowTab("ideas")
+    if #ns.Ideas.list == 0 then ns.Ideas.Run() end
   elseif lower == "auto" then
     PerekupDB.autoScan = not PerekupDB.autoScan
     print_("автоскан при открытии аукциона: " .. (PerekupDB.autoScan and "вкл" or "выкл"))
   elseif lower == "help" or lower == "помощь" then
-    print_("/pk — окно, /pk <ссылка или ID> — выбрать предмет, /pk scan — скан аукциона, /pk auto — автоскан вкл/выкл")
+    print_("/pk — окно, /pk <ссылка или ID> — выбрать предмет, /pk scan — скан аукциона, /pk ideas — перспективные товары, /pk auto — автоскан вкл/выкл")
   else
     UI.Show(); UI.SetItem(msg)
   end
