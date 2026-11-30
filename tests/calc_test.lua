@@ -100,5 +100,17 @@ eq(h, 24, "часов наблюдения")
 local v2 = Calc.EstimateFlow({ { t = 0, levels = { [10] = 10 } }, { t = 600, levels = { [10] = 1 } } })
 eq(v2, nil, "свой выкуп не считается продажами")
 
+-- продажи по дневным остаткам
+local sv, sd = Calc.SalesFromAvailability({ 100, 80, 90, 60 })
+eq(sv, 50 / 3, "продажи по остаткам")
+eq(sd, 3, "дней в истории")
+eq(Calc.SalesFromAvailability({ 100 }), nil, "одного дня мало")
+
+-- бюджет
+eq(Calc.Budget(5000, nil), 5000, "без лимита — всё золото")
+eq(Calc.Budget(5000, 2000), 2000, "лимит меньше золота")
+eq(Calc.Budget(1000, 2000), 1000, "золота меньше лимита")
+eq(Calc.Budget(nil, 2000), 2000, "только лимит")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

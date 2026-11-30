@@ -162,7 +162,10 @@ function UI.Recalc()
   db().cut = cut
   local deposit = Calc.ParseMoney(frame.deposit:GetText()) or 0
   local sell = Calc.ParseMoney(frame.sell:GetText())
-  local budget = Calc.ParseMoney(frame.budget:GetText())
+  local cap = Calc.ParseMoney(frame.budget:GetText())
+  db().spendCap = cap
+  local money = Data.PlayerMoney()
+  local budget = Calc.Budget(money, cap)
   local minRoi = Percent(frame.minRoi, 0)
   db().minRoi = minRoi
 
@@ -221,7 +224,7 @@ function UI.Recalc()
   local scenarios = Calc.AllScenarios(levels, { sell = sell, cut = cut, depositPerUnit = deposit, budget = budget })
 
   -- ликвидность: ручной ввод важнее оценки по сканам
-  local estV, estW, estHours = Calc.EstimateFlow(Data.Snapshots(state.itemID))
+  local estV, estW, estSource = Data.SalesEstimate(state.itemID, state.link)
   local V0 = Num(frame.sales) or estV
   local W = Num(frame.inflow) or estW or 0
   local _, durDays = UI.DurationIndex()
@@ -241,10 +244,13 @@ function UI.Recalc()
   if V0 then
     add(string.format("Ликвидность: продаж %.1f шт/день по %s, новых лотов %.1f шт/день%s",
       V0, M(refPrice), W,
-      (Num(frame.sales) and " (вручную)") or (estHours and string.format(" (по сканам за %.0f ч)", estHours)) or ""))
+      (Num(frame.sales) and " (вручную)") or (estSource and (" (" .. estSource .. ")")) or ""))
   else
     add("|cffffaa00Ликвидность неизвестна:|r укажите «Продаж/день» или сканируйте товар несколько раз с перерывом (от 5 мин, лучше часы) — аддон оценит продажи сам.")
   end
+  add(string.format("Бюджет: %s%s", budget and M(budget) or "без ограничения",
+    (money and cap and cap > 0 and cap < money) and (" (лимит трат; у персонажа " .. M(money) .. ")")
+    or (money and " (всё золото персонажа)" or "")))
   local avail = Data.AuctionatorAvailable(state.itemID, state.link)
   if avail then add(string.format("Обычно на аукционе висит ~%d шт (по истории Auctionator)", avail)) end
 
@@ -372,8 +378,8 @@ local function Build()
   Label(f, "Депозит за шт", 110, -74)
   f.deposit = Input(f, 110, -88, 100, "Депозит за выставление одной штуки. Возвращается при продаже. Заполняется автоматически, можно поправить.")
   f.deposit:SetScript("OnTextChanged", function(self, user) if user then self.manual = true end end)
-  Label(f, "Бюджет", 236, -74)
-  f.budget = Input(f, 236, -88, 100, "Сколько золота готовы вложить. Пусто — без ограничения. Формат: 1500 или 1500з 20с.")
+  Label(f, "Лимит трат", 236, -74)
+  f.budget = Input(f, 236, -88, 100, "Сколько максимум готовы потратить на выкуп. Пусто — всё золото персонажа. Формат: 1500 или 1500з 20с.")
   Label(f, "Мин. ROI, %", 362, -74)
   f.minRoi = Input(f, 362, -88, 60, "Не рекомендовать сделки с доходностью ниже этого процента.")
   Label(f, "Продавать по", 448, -74)
@@ -392,7 +398,7 @@ local function Build()
 
   -- ликвидность, ряд 3
   Label(f, "Продаж/день", 14, -154)
-  f.sales = Input(f, 14, -168, 80, "Сколько штук в день продаётся по обычной цене. Пусто — оценка по вашим сканам.")
+  f.sales = Input(f, 14, -168, 80, "Сколько штук в день продаётся по обычной цене. Пусто — берётся из TSM (если установлен), ваших сканов или истории Auctionator.")
   Label(f, "Новых лотов/день", 120, -154)
   f.inflow = Input(f, 120, -168, 90, "Сколько штук в день выставляют конкуренты. Их придётся откупать, чтобы держать цену. Пусто — оценка по сканам.")
   Label(f, "Эластичность", 236, -154)
@@ -430,6 +436,10 @@ function UI.Init()
   frame.cut:SetText(string.format("%g", (db().cut or 0.05) * 100))
   frame.minRoi:SetText(string.format("%g", (db().minRoi or 0) * 100))
   frame.horizon:SetText(tostring(db().horizon or 7))
+  if db().spendCap and db().spendCap > 0 then frame.budget:SetText(M(db().spendCap)) end
+  local moneyWatch = CreateFrame("Frame")
+  moneyWatch:RegisterEvent("PLAYER_MONEY")
+  moneyWatch:SetScript("OnEvent", function() UI.Recalc() end)
   frame.elasticity:SetText(tostring(db().elasticity or 1))
   frame.duration:SetText(tostring(db().durationHours or 48))
   frame.duration:HookScript("OnEditFocusLost", function(self)

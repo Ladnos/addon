@@ -260,6 +260,32 @@ function Calc.BestLiquid(scenarios, minRoi)
   return best
 end
 
+-- Оценка продаж в день по дневным остаткам на аукционе (история Auctionator, поле available).
+-- series — количество штук на аукционе по дням, от старых к новым.
+-- Уменьшение за день считаем продажами (это нижняя граница: новые лоты за тот же день его маскируют).
+-- Возвращает продаж/день и число дней или nil.
+function Calc.SalesFromAvailability(series)
+  local drops, days = 0, 0
+  for i = 2, #(series or {}) do
+    local a, b = series[i - 1], series[i]
+    if type(a) == "number" and type(b) == "number" then
+      days = days + 1
+      if b < a then drops = drops + (a - b) end
+    end
+  end
+  if days == 0 then return nil end
+  return drops / days, days
+end
+
+-- Сколько можно потратить: золото персонажа, ограниченное лимитом трат (cap). Любое из двух может быть nil.
+function Calc.Budget(money, cap)
+  if cap and cap > 0 then
+    if money then return math.min(money, cap) end
+    return cap
+  end
+  return money
+end
+
 -- Медиана списка чисел.
 function Calc.Median(values)
   local t = {}

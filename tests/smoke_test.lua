@@ -58,6 +58,7 @@ G.Auctionator = {
   Database = { GetPriceHistory = function() return { { minSeen = 900, available = 300 }, { minSeen = 1100, available = 250 }, { minSeen = 1000 } } end },
 }
 G.print = print
+G.GetMoney = function() return 50000 end
 
 local ns = {}
 for _, f in ipairs({ "Calc", "Data", "UI", "Perekup" }) do
@@ -81,4 +82,13 @@ G.SlashCmdList.PEREKUP("scan")
 local function flat(l) return type(l) == "table" and table.concat(l.cols, " | ") or l end
 for _, l in ipairs(captured) do print(flat(l)) end
 assert(#captured > 5, "вывод пустой")
+-- источники продаж: TSM важнее сканов, без сканов и TSM — история Auctionator
+G.TSM_API = { GetCustomPriceValue = function(src) return 42 end }
+local v, _, src = ns.Data.SalesEstimate(2589, LINK)
+assert(v == 42 and src:find("TSM"), "TSM не подхватился")
+G.TSM_API = nil
+ns.Data.ClearSnapshots(2589)
+G.Auctionator.Database.GetPriceHistory = function() return { { rawDay = 3, available = 60 }, { rawDay = 1, available = 100 }, { rawDay = 2, available = 80 } } end
+v, _, src = ns.Data.SalesEstimate(2589, LINK)
+assert(v == 20 and src:find("Auctionator"), "история Auctionator не подхватилась: " .. tostring(v))
 print("SMOKE OK")
