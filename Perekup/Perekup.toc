@@ -10,5 +10,7 @@
 
 Calc.lua
 Data.lua
+Model.lua
 UI.lua
+AHPanel.lua
 Perekup.lua

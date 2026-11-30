@@ -1,0 +1,108 @@
+-- Perekup: краткий вердикт рядом с окном аукциона для выбранного товара.
+local ADDON, ns = ...
+local Calc, Model = ns.Calc, ns.Model
+local AHPanel = {}
+ns.AHPanel = AHPanel
+
+local M = Calc.FormatMoney
+local panel
+
+local function Build()
+  if not AuctionHouseFrame then return nil end
+  local p = CreateFrame("Frame", "PerekupAHPanel", AuctionHouseFrame, "BackdropTemplate")
+  p:SetSize(230, 236)
+  p:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -24)
+  if p.SetBackdrop then
+    p:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    p:SetBackdropColor(0, 0, 0, 0.9)
+  end
+
+  local title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  title:SetPoint("TOPLEFT", 12, -10)
+  title:SetText("Перекуп")
+
+  p.item = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  p.item:SetPoint("TOPLEFT", 12, -28)
+  p.item:SetWidth(206)
+  p.item:SetJustifyH("LEFT")
+  p.item:SetWordWrap(false)
+
+  p.verdict = p:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  p.verdict:SetPoint("TOPLEFT", 12, -46)
+
+  p.price = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  p.price:SetPoint("TOPLEFT", 12, -70)
+  p.price:SetJustifyH("LEFT")
+
+  p.lines = {}
+  for i = 1, 4 do
+    local l = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    l:SetPoint("TOPLEFT", 12, -92 - (i - 1) * 16)
+    l:SetWidth(206)
+    l:SetJustifyH("LEFT")
+    p.lines[i] = l
+  end
+
+  p.reason = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  p.reason:SetPoint("TOPLEFT", 12, -160)
+  p.reason:SetWidth(206)
+  p.reason:SetHeight(40)
+  p.reason:SetJustifyH("LEFT")
+  p.reason:SetJustifyV("TOP")
+
+  local open = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  open:SetSize(206, 22)
+  open:SetPoint("BOTTOMLEFT", 12, 10)
+  open:SetText("Подробно")
+  open:SetScript("OnClick", function() ns.UI.ShowTab("details") end)
+  return p
+end
+
+function AHPanel.Refresh()
+  if not panel then return end
+  if PerekupDB.ahPanel == false or not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then
+    panel:Hide()
+    return
+  end
+  panel:Show()
+  local r = Model.Compute()
+  for _, l in ipairs(panel.lines) do l:SetText("") end
+  panel.item:SetText(r.link or r.name or "")
+  if r.status ~= "ok" then
+    panel.verdict:SetText(r.status == "empty" and "Лотов нет" or "Выберите товар")
+    panel.verdict:SetTextColor(1, 0.82, 0)
+    panel.price:SetText("")
+    panel.reason:SetText(r.status == "empty" and "На аукционе нет чужих лотов." or "Кликните товар в списке аукциона — вердикт появится здесь.")
+    return
+  end
+  local code = r.v and r.v.code or "no"
+  panel.verdict:SetText(Model.VerdictText[code])
+  panel.verdict:SetTextColor(unpack(Model.VerdictColor[code]))
+  if r.s then
+    panel.price:SetText("Цена: |cffffffff" .. M(r.sell) .. "|r" .. (r.suggested and " (подбор)" or ""))
+    panel.lines[1]:SetText(string.format("Выкуп: %d шт · %s", r.s.qty, M(r.s.cost)))
+    panel.lines[2]:SetText("Удержание: " .. (r.v.dailyDefend and (M(r.v.dailyDefend) .. "/день") or "—"))
+    panel.lines[3]:SetText("Прибыль: " .. ((r.l and r.l.fails) and "—" or M(r.profit)) ..
+      (r.days and string.format(" за %.1f дн.", r.days) or ""))
+    panel.lines[4]:SetText("Нужно всего: " .. M(r.v.cashNeeded or r.s.investment))
+  else
+    panel.price:SetText("")
+  end
+  panel.reason:SetText(Model.ShortReason(r))
+end
+
+local events = CreateFrame("Frame")
+events:RegisterEvent("AUCTION_HOUSE_SHOW")
+events:RegisterEvent("AUCTION_HOUSE_CLOSED")
+events:SetScript("OnEvent", function(_, event)
+  if event == "AUCTION_HOUSE_SHOW" then
+    panel = panel or Build()
+    AHPanel.Refresh()
+  elseif panel then
+    panel:Hide()
+  end
+end)

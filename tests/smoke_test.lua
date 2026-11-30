@@ -59,9 +59,11 @@ G.Auctionator = {
 }
 G.print = print
 G.GetMoney = function() return 50000 end
+G.AuctionHouseFrame = obj(); G.AuctionHouseFrame:Show()
+G.unpack = unpack
 
 local ns = {}
-for _, f in ipairs({ "Calc", "Data", "UI", "Perekup" }) do
+for _, f in ipairs({ "Calc", "Data", "Model", "UI", "AHPanel", "Perekup" }) do
   assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns)
 end
 for _, f in ipairs(handlers.ADDON_LOADED) do f.scripts.OnEvent(f, "ADDON_LOADED", "Perekup") end
@@ -79,17 +81,32 @@ local realTime = os.time
 G.time = function() return realTime() + 7200 end
 G.SlashCmdList.PEREKUP("scan")
 
--- предложенная цена подставляется сама
-assert(G.PerekupFrame.sell:GetText() ~= "", "цена не предложена")
-for _, l in ipairs(captured) do if type(l) == "string" and l:find("Предложенная цена") then print(l) end end
--- основной режим: своя цена (ручной ввод отключает автоподбор)
-G.PerekupFrame.sell:SetText("6с")
-G.PerekupFrame.sell.auto = false
-G.PerekupFrame.inflow:SetText("20")
-ns.UI.Recalc()
+local F = G.PerekupFrame
+-- предложенная цена подставляется сама, вердикт и цифры сверху заполнены
+assert(F.sell:GetText() ~= "", "цена не предложена")
+print("Вердикт:", F.verdict:GetText(), "|", F.priceLine:GetText())
+print("Почему:", F.reason:GetText())
+for i = 1, 5 do print("  " .. F.kpis[i].label:GetText() .. ": " .. F.kpis[i].value:GetText()) end
+assert(F.verdict:GetText() ~= "", "нет вердикта")
+-- панель в окне аукциона
+local P = G.PerekupAHPanel
+assert(P and P.verdict:GetText() ~= "", "панель в аукционе пустая")
+print("Панель АН:", P.verdict:GetText(), "|", P.price:GetText(), "|", P.lines[1]:GetText(), "|", P.lines[3]:GetText())
+-- своя цена и настройки
+F.sell:SetText("6с"); F.sell.scripts.OnEditFocusLost(F.sell)
+assert(ns.Model.state.manualSell == 600, "своя цена не принята")
+PerekupDB.inflowPerDay = 20
+ns.UI.Refresh()
+print("Своя цена:", F.verdict:GetText(), "|", F.priceLine:GetText())
 local function flat(l) return type(l) == "table" and table.concat(l.cols, " | ") or l end
 for _, l in ipairs(captured) do print(flat(l)) end
 assert(#captured > 5, "вывод пустой")
+-- вкладки
+ns.UI.ShowTab("variants"); assert(flat(captured[2]):find("Цена"), "нет таблицы вариантов")
+ns.UI.ShowTab("settings")
+-- товар, выбранный в самом аукционе, подхватывается
+for _, f in ipairs(handlers.COMMODITY_SEARCH_RESULTS_UPDATED) do f.scripts.OnEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", 4306) end
+assert(ns.Model.state.itemID == 4306, "товар из аукциона не подхвачен")
 -- источники продаж: TSM важнее сканов, без сканов и TSM — история Auctionator
 G.TSM_API = { GetCustomPriceValue = function(src) return 42 end }
 local v, _, src = ns.Data.SalesEstimate(2589, LINK)
