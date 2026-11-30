@@ -255,7 +255,7 @@ function Data.RecordScan(itemID, lots)
   -- снимки чаще раза в 5 минут не сохраняем: для оценки продаж нужен промежуток
   local now = time()
   if #list > 0 and now - (list[#list].t or 0) < 300 then return end
-  list[#list + 1] = { t = now, levels = levels, own = lots.ownQty or 0 }
+  list[#list + 1] = { t = now, levels = levels, own = lots.ownQty or 0, ownMin = lots.ownMin }
   while #list > MAX_SNAPS do table.remove(list, 1) end
   PerekupDB.snaps[key] = list
 end
@@ -331,9 +331,10 @@ end
 
 -- Лучшая доступная оценка продаж и новых лотов в день.
 -- Продажи: TSM -> ваши сканы -> история Auctionator. Новые лоты: ваши сканы -> история Auctionator.
--- Возвращает продаж/день, новых лотов/день (nil, если неизвестно), источник продаж, источник новых лотов.
+-- Возвращает продаж/день, новых лотов/день (nil, если неизвестно), источник продаж, источник новых лотов,
+-- функцию «новых лотов дешевле P в день» и сколько чужих лотов в день встаёт ровно по вашей цене (по сканам).
 function Data.SalesEstimate(itemID, link)
-  local snapV, snapW, hours, snapBelow = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
+  local snapV, snapW, hours, snapBelow, snapMatch = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
   local histV, histDays, histW = ns.Calc.SalesFromAvailability(Data.AuctionatorAvailabilitySeries(itemID, link))
   local snapSrc = hours and string.format("по вашим сканам за %.0f ч", hours)
   local histSrc = histDays and string.format("по истории Auctionator за %d дн., нижняя оценка", histDays)
@@ -345,7 +346,7 @@ function Data.SalesEstimate(itemID, link)
   local W, srcW, inflowAt
   if snapW then W, srcW, inflowAt = snapW, snapSrc, snapBelow
   elseif histW then W, srcW = histW, histSrc end
-  return V, W, srcV, srcW, inflowAt
+  return V, W, srcV, srcW, inflowAt, snapW and snapMatch
 end
 
 -- ---------- полная база Auctionator (для списка идей) ----------

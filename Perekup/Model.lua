@@ -82,7 +82,7 @@ function Model.Compute()
   for _, lv in ipairs(levels) do r.total = r.total + lv.qty end
 
   -- ликвидность
-  local estV, estW, srcV, srcW, inflowAt = Data.SalesEstimate(state.itemID, state.link)
+  local estV, estW, srcV, srcW, inflowAt, estM = Data.SalesEstimate(state.itemID, state.link)
   -- по сканам знаем цены новых лотов: откупать нужно только те, что дешевле нашей цены
   if db.inflowPerDay then inflowAt = nil end
   r.inflowAt = inflowAt
@@ -92,6 +92,9 @@ function Model.Compute()
   r.W = r.W or 0
   r.salesSource = db.salesPerDay and "вручную" or srcV
   r.inflowSource = db.inflowPerDay and "вручную" or srcW
+  -- лоты конкурентов ровно по вашей цене: по сканам. Без сканов (история Auctionator) они уже внутри W.
+  r.M = db.matchPerDay or (inflowAt and estM) or 0
+  r.matchKnown = db.matchPerDay ~= nil or (inflowAt ~= nil and estM ~= nil)
   r.refPrice = r.median or r.aPrice or levels[1].price
   -- свои лоты: не выкупаем, продаём вместе с выкупленными. Их стоимость — сколько вы выручили бы
   -- по обычной цене (можно задать свою в настройках).
@@ -104,12 +107,12 @@ function Model.Compute()
   local liqParams = {
     salesPerDay = r.V0, refPrice = r.refPrice, elasticity = db.elasticity or 1, inflowPerDay = r.W,
     durationDays = durDays, depositPerUnit = deposit, horizonDays = db.horizon or 7, cut = cut,
-    inflowAt = inflowAt,
+    inflowAt = inflowAt, matchPerDay = r.M, buyEqual = db.buyEqual == true,
   }
   local verdictOpts = {
     budget = r.budget, minRoi = db.minRoi or 0, cut = cut,
     salesPerDay = r.V0, inflowPerDay = r.W, refPrice = r.refPrice, elasticity = db.elasticity or 1,
-    inflowUnknown = r.inflowUnknown, inflowAt = inflowAt,
+    inflowUnknown = r.inflowUnknown, inflowAt = inflowAt, matchPerDay = r.M, buyEqual = db.buyEqual == true,
   }
 
   -- варианты цены (на 1м ниже следующего лота)
@@ -184,5 +187,7 @@ function Model.IdeaOptions()
   return {
     cut = db.cut or 0.05, budget = Calc.Budget(Data.PlayerMoney(), db.spendCap), minRoi = db.minRoi or 0,
     elasticity = db.elasticity or 1, horizonDays = db.horizon or 7, durationDays = durDays,
+    minSales = db.ideaMinSales or 2, minQty = db.ideaMinQty or 3, minProfit = db.ideaMinProfit,
+    maxCost = db.ideaMaxCost, maxDays = db.ideaMaxDays, onlyGo = db.ideaOnlyGo == true,
   }
 end

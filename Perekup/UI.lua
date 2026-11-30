@@ -203,6 +203,10 @@ local function detailLines(r)
       if r.inflowAt and r.sell then
         add(string.format("  из них дешевле %s (их пришлось бы откупать): %.1f шт/день", M(r.sell), r.inflowAt(r.sell)))
       end
+      if r.matchKnown then
+        add(string.format("  ровно по вашей цене (встают рядом, делят покупателей): %.1f шт/день%s", r.M,
+          PerekupDB.matchPerDay and " (вручную)" or ""))
+      end
     end
   else
     add("|cffffaa00Продажи в день неизвестны:|r впишите их в «Настройках» или сканируйте товар несколько раз с перерывом.")
@@ -239,7 +243,12 @@ local function detailLines(r)
     if l and not l.fails then
       add(string.format("Удержание цены: ~%s в день (~%.1f шт/день), за %.1f дн. — %s",
         M(v.dailyDefend), l.inflowPerDay, l.days, M(l.defendCost)))
-      add(string.format("Продажи по этой цене: ~%.1f шт/день, приход ~%s в день", l.salesPerDay, M(v.dailyIncome)))
+      if (l.matchPerDay or 0) > 0 or s.equalQty > 0 then
+        add(string.format("Продажи по этой цене: ~%.1f шт/день, из них ваших ~%.1f (остальное забирают конкуренты по той же цене), приход ~%s в день",
+          l.salesPerDay, l.ownSalesPerDay or l.salesPerDay, M(v.dailyIncome)))
+      else
+        add(string.format("Продажи по этой цене: ~%.1f шт/день, приход ~%s в день", l.salesPerDay, M(v.dailyIncome)))
+      end
       add(string.format("Сгорит депозитов на перевыставлениях: ~%s", M(l.lostDeposit)))
       add(string.format("Прибыль: %s за ~%.1f дн. (%s в день), ROI %s", M(l.profit), l.days, M(l.profitPerDay), pct(l.roi)))
       add(string.format("Если через %d дн. сдаться и слить остаток по %s: %s", l.horizon, M(r.refPrice), M(l.stressProfit)))
@@ -307,13 +316,18 @@ local function ideaLines()
   local I = ns.Ideas
   add("|cffaaaaaaГрубая оценка по дневной истории Auctionator: сейчас дешевле обычного, продаётся быстрее, чем выставляется. " ..
     "Точный расчёт — после клика по строке и скана лотов на аукционе, вердикт там может поменяться. " ..
-    "Товары, которых продаётся меньше 2 шт в день или лежит меньше 3 шт, не показываются.|r")
+    string.format("Фильтры (вкладка «Настройки», раздел «Идеи»): продаж от %s шт/день, лежит от %d шт%s%s%s%s, мин. ROI %s.|r",
+      tostring(PerekupDB.ideaMinSales or 2), PerekupDB.ideaMinQty or 3,
+      PerekupDB.ideaMinProfit and (", прибыль от " .. M(PerekupDB.ideaMinProfit)) or "",
+      PerekupDB.ideaMaxCost and (", вложение до " .. M(PerekupDB.ideaMaxCost)) or "",
+      PerekupDB.ideaMaxDays and (", распродать за " .. PerekupDB.ideaMaxDays .. " дн.") or "",
+      PerekupDB.ideaOnlyGo and ", только «стоит»" or "", pct(PerekupDB.minRoi or 0)))
   if I.running then
     add(string.format("Проверяю базу Auctionator: %d из %d...", I.checked, I.total))
     return lines
   end
   if #I.list == 0 then
-    add(I.time and "Перспективных товаров не нашлось при текущих настройках (бюджет, мин. ROI, горизонт)."
+    add(I.time and "Перспективных товаров не нашлось при текущих фильтрах. Ослабьте их в «Настройках» и нажмите «Найти идеи»."
       or "Сделайте полный скан в Auctionator — список появится сам. Или нажмите «Найти идеи».")
     return lines
   end
@@ -501,14 +515,15 @@ local function BuildSettings(parent)
 
   Label(p, "Рынок", 0, -70, "GameFontNormal")
   field("salesPerDay", "Продаж/день", 0, -92, 80, "Сколько штук в день продаётся по обычной цене. Пусто — из TSM, ваших сканов или истории Auctionator.", num, fmt)
-  field("inflowPerDay", "Новых лотов/день", 110, -92, 90, "Сколько штук в день выставляют конкуренты. Пусто — оценка по сканам.", num, fmt)
-  field("elasticity", "Эластичность", 236, -92, 70, "1 — цена x2, продаж /2. 0 — спрос не зависит от цены. 2 — цена x2, продаж /4.", num, fmt)
-  field("horizon", "Горизонт, дней", 362, -92, 70, "За сколько дней готовы распродать. Дольше — вердикт «рискованно».", num, fmt)
-  local reset = Button(p, "Сбросить историю сканов", 170, function()
+  field("inflowPerDay", "Новых лотов/день", 100, -92, 90, "Сколько штук в день выставляют конкуренты. Пусто — оценка по сканам.", num, fmt)
+  field("matchPerDay", "По моей цене/день", 210, -92, 100, "Сколько штук в день конкуренты выставляют ровно по вашей цене. Их не выкупаем, они делят с вами покупателей. Пусто — оценка по сканам.", num, fmt)
+  field("elasticity", "Эластичность", 330, -92, 70, "1 — цена x2, продаж /2. 0 — спрос не зависит от цены. 2 — цена x2, продаж /4.", num, fmt)
+  field("horizon", "Горизонт, дней", 420, -92, 70, "За сколько дней готовы распродать. Дольше — вердикт «рискованно».", num, fmt)
+  local reset = Button(p, "Сбросить сканы", 120, function()
     if state.itemID then Data.ClearSnapshots(state.itemID) end
     UI.Refresh()
   end)
-  reset:SetPoint("TOPLEFT", 448, -104)
+  reset:SetPoint("TOPLEFT", 512, -104)
 
   Label(p, "Без скана (ручной режим)", 0, -140, "GameFontNormal")
   field("ownCost", "Мои лоты стоят мне", 362, -162, 100, "Во сколько вам обошлась одна штука, которую вы уже выставили. Пусто — сколько вы выручили бы по обычной цене.", money, M)
@@ -520,25 +535,39 @@ local function BuildSettings(parent)
   end)
   clear:SetPoint("TOPLEFT", 236, -174)
 
-  Label(p, "Окно аукциона", 0, -210, "GameFontNormal")
-  local function check(key, text, y)
+  local function check(key, text, x, y, defaultOff)
     local cb = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
     cb:SetSize(24, 24)
-    cb:SetPoint("TOPLEFT", 0, y)
-    Label(p, text, 28, y - 6, "GameFontHighlightSmall")
-    cb.load = function() cb:SetChecked(db()[key] ~= false) end
+    cb:SetPoint("TOPLEFT", x, y)
+    Label(p, text, x + 28, y - 6, "GameFontHighlightSmall")
+    if defaultOff then
+      cb.load = function() cb:SetChecked(db()[key] == true) end
+    else
+      cb.load = function() cb:SetChecked(db()[key] ~= false) end
+    end
     cb:SetScript("OnClick", function(self) db()[key] = self:GetChecked() and true or false; UI.Refresh() end)
     fields[#fields + 1] = cb
+    return cb
   end
-  check("ahPanel", "Показывать краткий вердикт рядом с окном аукциона", -228)
-  check("followAuction", "Брать товар, выбранный в окне аукциона", -252)
-  check("autoScan", "Сканировать сразу, когда товар выбран в окне Перекупа при открытом аукционе", -276)
-  check("ideasAfterScan", "Искать идеи после полного скана Auctionator", -300)
-  Label(p, "Выкуп", 362, -210, "GameFontNormal")
+
+  Label(p, "Идеи (фильтры списка; ещё действуют лимит трат, мин. ROI и горизонт)", 0, -210, "GameFontNormal")
+  field("ideaMinSales", "Продаж/день от", 0, -232, 80, "Не показывать товары, которых продаётся меньше. Пусто — 2.", num, fmt)
+  field("ideaMinQty", "Лежит шт от", 100, -232, 80, "Не показывать товары, которых на аукционе меньше (штучные). Пусто — 3.", num, fmt)
+  field("ideaMinProfit", "Прибыль от", 210, -232, 100, "Не показывать товары с меньшей ожидаемой прибылью.", money, M)
+  field("ideaMaxCost", "Вложение до", 330, -232, 100, "Не показывать товары, выкуп которых дороже.", money, M)
+  field("ideaMaxDays", "Продать за, дн.", 450, -232, 60, "Не показывать товары, распродажа которых дольше.", num, fmt)
+  check("ideaOnlyGo", "Только «стоит»", 0, -258, true)
+  check("ideasAfterScan", "Искать идеи после полного скана Auctionator", 170, -258)
+
+  Label(p, "Окно аукциона", 0, -292, "GameFontNormal")
+  check("ahPanel", "Показывать краткий вердикт рядом с окном аукциона", 0, -310)
+  check("followAuction", "Брать товар, выбранный в окне аукциона", 0, -334)
+  check("autoScan", "Сканировать сразу, когда товар выбран в окне Перекупа при открытом аукционе", 0, -358)
+  Label(p, "Выкуп", 400, -292, "GameFontNormal")
   local cbE = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
   cbE:SetSize(24, 24)
-  cbE:SetPoint("TOPLEFT", 362, -228)
-  Label(p, "Выкупать и лоты по моей цене", 390, -234, "GameFontHighlightSmall")
+  cbE:SetPoint("TOPLEFT", 400, -310)
+  Label(p, "Выкупать и лоты по моей цене", 428, -316, "GameFontHighlightSmall")
   cbE.load = function() cbE:SetChecked(db().buyEqual == true) end
   cbE:SetScript("OnClick", function(self) db().buyEqual = self:GetChecked() and true or false; UI.Refresh() end)
   Tooltip(cbE, "Выключено: лоты конкурентов ровно по вашей цене не выкупаются, они продаются вместе с вашими и удлиняют распродажу. " ..
@@ -552,7 +581,7 @@ end
 
 local function Build()
   local f = CreateFrame("Frame", "PerekupFrame", UIParent, "BasicFrameTemplateWithInset")
-  f:SetSize(680, 600)
+  f:SetSize(680, 670)
   f:SetPoint("CENTER")
   f:SetMovable(true)
   f:EnableMouse(true)
