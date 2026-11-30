@@ -79,8 +79,12 @@ local realTime = os.time
 G.time = function() return realTime() + 7200 end
 G.SlashCmdList.PEREKUP("scan")
 
--- основной режим: своя цена
+-- предложенная цена подставляется сама
+assert(G.PerekupFrame.sell:GetText() ~= "", "цена не предложена")
+for _, l in ipairs(captured) do if type(l) == "string" and l:find("Предложенная цена") then print(l) end end
+-- основной режим: своя цена (ручной ввод отключает автоподбор)
 G.PerekupFrame.sell:SetText("6с")
+G.PerekupFrame.sell.auto = false
 G.PerekupFrame.inflow:SetText("20")
 ns.UI.Recalc()
 local function flat(l) return type(l) == "table" and table.concat(l.cols, " | ") or l end

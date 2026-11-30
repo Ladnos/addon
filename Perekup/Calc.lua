@@ -375,6 +375,76 @@ function Calc.Verdict(s, l, opts)
   return v
 end
 
+-- Округлить цену до "человеческой": от 1з — до серебра, от 100з — до золота.
+local function nicePrice(p)
+  if p >= 1000000 then return floor(p / 10000) * 10000 end
+  if p >= 10000 then return floor(p / 100) * 100 end
+  return floor(p)
+end
+
+-- Подобрать цену продажи P для режима «выкупить всё дешевле P».
+-- Кандидаты: на 1 медь ниже каждого уровня цены (дешевле вас никого) и сетка цен между самым дешёвым
+-- лотом и пределом удержания. Для каждого — Calc.ForPrice + Calc.Liquidity + Calc.Verdict.
+-- Выбор: сначала вердикт «стоит», потом «рискованно», внутри — максимальная прибыль с удержанием.
+-- Без данных о продажах — максимальная прибыль без удержания (вердикт «нельзя оценить»).
+-- o: cut, depositPerUnit, budget, liq (параметры Calc.Liquidity), verdict (параметры Calc.Verdict).
+-- Возвращает { price, scenario, liq, verdict, reason } или nil.
+function Calc.SuggestPrice(levels, o)
+  if not levels or #levels == 0 then return nil end
+  o = o or {}
+  local lp, vp = o.liq or {}, o.verdict or {}
+  local low, high = levels[1].price + 1, levels[#levels].price
+  local maxHold = Calc.MaxHoldPrice(lp.salesPerDay, lp.inflowPerDay, lp.refPrice, lp.elasticity)
+  if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2)) end
+
+  local seen, cands = {}, {}
+  local function addCand(p)
+    p = floor(p)
+    if p >= low and not seen[p] then seen[p] = true; cands[#cands + 1] = p end
+  end
+  for i = 2, #levels do addCand(levels[i].price - 1) end
+  if lp.refPrice then addCand(lp.refPrice) end
+  local steps = 40
+  for i = 0, steps do addCand(nicePrice(low + (high - low) * i / steps)) end
+  if #cands == 0 then addCand(high) end
+
+  local rank = { go = 3, risky = 2, unknown = 1, no = 0 }
+  local best
+  for _, P in ipairs(cands) do
+    local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget })
+    if sc.qty > 0 then
+      local l = Calc.Liquidity(sc, lp)
+      local v = Calc.Verdict(sc, l, vp)
+      local profit = (l and not l.fails) and l.profit or sc.profit
+      local r = rank[v.code]
+      if r > 0 and profit > 0 then
+        local better = not best or r > best.rank or (r == best.rank and profit > best.profit)
+        if better then
+          best = { price = P, scenario = sc, liq = l, verdict = v, rank = r, profit = profit }
+        end
+      end
+    end
+  end
+  if not best then return nil end
+
+  local s, l = best.scenario, best.liq
+  local parts = {}
+  if l and not l.fails then
+    parts[#parts + 1] = string.format("самая прибыльная цена, которую можно удержать: продажи %.1f шт/день против %.1f новых лотов", l.salesPerDay, l.inflowPerDay)
+    if best.verdict.maxHoldPrice and best.verdict.maxHoldPrice > 0 then
+      parts[#parts + 1] = "предел удержания " .. Calc.FormatMoney(best.verdict.maxHoldPrice)
+    end
+    if l.days > 0 then parts[#parts + 1] = string.format("распродажа ~%.1f дн.", l.days) end
+  else
+    parts[#parts + 1] = "максимальная прибыль без учёта удержания (нет данных о продажах в день)"
+  end
+  if s.nextAbove and best.price == s.nextAbove - 1 then
+    parts[#parts + 1] = "на 1м ниже следующего лота " .. Calc.FormatMoney(s.nextAbove)
+  end
+  best.reason = table.concat(parts, "; ")
+  return best
+end
+
 -- Медиана списка чисел.
 function Calc.Median(values)
   local t = {}

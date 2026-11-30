@@ -149,5 +149,27 @@ eq(v4.code, "risky", "долгая распродажа — рискованно
 local sNo = Calc.ForPrice(lvP, 12*G, {})
 eq(Calc.Verdict(sNo, nil, {}).code, "unknown", "без данных о продажах")
 
+-- подбор цены
+local liqP = { salesPerDay = 4, refPrice = 12*G, elasticity = 1, inflowPerDay = 1, horizonDays = 7, cut = 0.05 }
+local verP = { cut = 0.05, budget = 300*G, salesPerDay = 4, inflowPerDay = 1, refPrice = 12*G, elasticity = 1 }
+local sug = Calc.SuggestPrice(lvP, { cut = 0.05, budget = 300*G, liq = liqP, verdict = verP })
+eq(sug ~= nil, true, "цена предложена")
+eq(sug.verdict.code, "go", "предложенная цена удерживается")
+eq(sug.price > 12*G, true, "дороже последнего выкупаемого уровня")
+-- ни одна другая цена-кандидат с вердиктом «стоит» не прибыльнее
+for P = 12*G + 100, 48*G, 100 do
+  local sc = Calc.ForPrice(lvP, P, { cut = 0.05, budget = 300*G })
+  local l = Calc.Liquidity(sc, liqP)
+  local v = Calc.Verdict(sc, l, verP)
+  if v.code == "go" and l.profit > sug.profit + 2*G then
+    eq(P, sug.price, "есть заметно более прибыльная цена"); break
+  end
+end
+eq(type(sug.reason), "string", "есть объяснение")
+-- без данных о продажах — всё равно предлагаем
+local sug2 = Calc.SuggestPrice(lvP, { cut = 0.05 })
+eq(sug2 and sug2.verdict.code, "unknown", "без данных — нельзя оценить, но цена есть")
+eq(Calc.SuggestPrice({}, {}), nil, "пустой рынок")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

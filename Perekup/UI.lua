@@ -73,6 +73,7 @@ function UI.SetItem(text)
   end
   if id ~= state.itemID then
     state.lots, state.lotsSource = nil, nil
+    frame.sell.auto = true
   end
   state.itemID, state.link = id, link
   db().lastItem = link or tostring(id)
@@ -264,6 +265,18 @@ function UI.Recalc()
   end
   local best = Calc.BestLiquid(scenarios, minRoi)
 
+  -- аддон сам предлагает цену, пока игрок не ввёл свою
+  local sug = Calc.SuggestPrice(levels, {
+    cut = cut, depositPerUnit = deposit, budget = budget, liq = liqParams, verdict = verdictOpts,
+  })
+  local suggested = false
+  if sug and (frame.sell.auto or not sell) then
+    sell = sug.price
+    frame.sell:SetText(M(sell))
+    frame.sell.auto = true
+    suggested = true
+  end
+
   -- ===== основной режим: своя цена =====
   add("")
   if sell then
@@ -276,7 +289,13 @@ function UI.Recalc()
       no = "|cffff4444НЕ СТОИТ|r",
       unknown = "|cffaaaaaaНЕЛЬЗЯ ОЦЕНИТЬ|r",
     })[v.code]
-    add(string.format("|cffffd100Ваша цена %s:|r %s", M(sell), head))
+    add(string.format("|cffffd100%s %s:|r %s", suggested and "Предложенная цена" or "Ваша цена", M(sell), head))
+    if suggested then
+      add("  Почему: " .. sug.reason)
+      add("  |cffaaaaaaВпишите в «Моя цена» свою, чтобы проверить её; кнопка «Предложить цену» вернёт подбор.|r")
+    elseif sug and sug.price ~= sell then
+      add(string.format("  |cffaaaaaaАддон предложил бы %s (%s).|r", M(sug.price), sug.reason))
+    end
     for _, r in ipairs(v.reasons) do add("  • " .. r) end
     add("")
     add(string.format("Выкупить сейчас: %d шт дешевле %s на %s (средняя %s)", s.qty, M(sell), M(s.cost), M(s.avgBuy)))
@@ -317,7 +336,7 @@ function UI.Recalc()
       end
     end
   else
-    add("|cffffd100Введите «Мою цену»|r — аддон посчитает, стоит ли выкупать всё дешевле неё и сможете ли вы её удержать.")
+    add("|cffff6666Аддон не нашёл цену, при которой выкуп окупается|r (с учётом бюджета, удержания и мин. ROI). Можно ввести свою цену в «Моя цена» и проверить.")
     if best then
       add(string.format("Подсказка: лучшая цена по расчёту |cff33ff33%s|r — выкуп до %s, прибыль %s",
         M(best.sell), M(best.maxBuy), M(best.liq and best.liq.profit or best.profit)))
@@ -418,13 +437,21 @@ local function Build()
   Label(f, "Мин. ROI, %", 362, -74)
   f.minRoi = Input(f, 362, -88, 60, "Не рекомендовать сделки с доходностью ниже этого процента.")
   Label(f, "Моя цена", 448, -74)
-  f.sell = Input(f, 448, -88, 140, "Ваша цена за штуку. Аддон выкупает все чужие лоты дешевле неё и считает, сможете ли вы её удержать.")
+  f.sell = Input(f, 448, -88, 140, "Цена продажи за штуку. После скана аддон подставляет лучшую удерживаемую цену. Впишите свою, чтобы проверить её: аддон выкупит все чужие лоты дешевле и посчитает, сможете ли вы её удержать.")
+  f.sell.auto = true
+  f.sell:HookScript("OnTextChanged", function(self, user) if user then self.auto = false end end)
 
   -- ручной режим, ряд 2
   Label(f, "Купить шт (без скана)", 14, -114)
   f.qty = Input(f, 14, -128, 110, "Сколько штук купить, если аукцион не сканировали.")
   Label(f, "по цене (без скана)", 150, -114)
   f.buy = Input(f, 150, -128, 140, "Цена закупки за штуку. Пусто — мин. цена из Auctionator.")
+  local suggestBtn = Button(f, "Предложить цену", 130, function()
+    f.sell.auto = true
+    f.sell:SetText("")
+    UI.Recalc()
+  end)
+  suggestBtn:SetPoint("TOPLEFT", 450, -126)
   local clearBtn = Button(f, "Сбросить скан", 120, function()
     state.lots, state.lotsSource = nil, nil
     UI.Recalc()
