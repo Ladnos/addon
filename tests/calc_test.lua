@@ -1,0 +1,104 @@
+-- Запуск: lua5.1 tests/calc_test.lua (из корня репозитория)
+package.path = "./?.lua;" .. package.path
+local chunk = assert(loadfile("Perekup/Calc.lua"))
+local ns = {}
+local Calc = chunk("Perekup", ns)
+
+local failed, passed = 0, 0
+local function eq(a, b, msg)
+  if a == b then passed = passed + 1
+  else failed = failed + 1; print("FAIL: " .. msg .. " — ожидалось " .. tostring(b) .. ", получено " .. tostring(a)) end
+end
+local G, S = 10000, 100
+
+-- деньги
+eq(Calc.ParseMoney("12.5"), 125000, "дробное золото")
+eq(Calc.ParseMoney("12g 34s 5c"), 123405, "g s c")
+eq(Calc.ParseMoney("12з 34с 5м"), 123405, "з с м")
+eq(Calc.ParseMoney("3З"), 30000, "заглавная З")
+eq(Calc.ParseMoney("abc"), nil, "мусор")
+eq(Calc.ParseMoney("12x"), nil, "мусор с числом")
+eq(Calc.ParseMoney(""), nil, "пусто")
+eq(Calc.FormatMoney(123405), "12з 34с 5м", "формат")
+eq(Calc.FormatMoney(0), "0м", "ноль")
+eq(Calc.FormatMoney(-50000), "-5з", "минус")
+
+-- уровни
+local lv = Calc.Levels({ {price=10*G, qty=5}, {price=8*G, qty=3}, {price=10*G, qty=2}, {price=20*G, qty=10}, {price=0, qty=1} })
+eq(#lv, 3, "число уровней")
+eq(lv[1].price, 8*G, "сортировка"); eq(lv[2].qty, 7, "склейка одинаковых цен")
+
+-- сценарий: выкупаем до 10з, продаём на 1м ниже 20з
+local s = Calc.Scenario({ levels = lv, buyUpTo = 10*G, cut = 0.05, depositPerUnit = 50*S })
+eq(s.qty, 10, "штук куплено")
+eq(s.cost, 3*8*G + 7*10*G, "затраты")
+eq(s.sell, 20*G - 1, "подрезка следующего лота")
+eq(s.sellSource, "undercut", "источник цены")
+eq(s.deposit, 10*50*S, "депозит")
+eq(s.investment, s.cost + s.deposit, "вложения")
+local gross = (20*G - 1) * 10
+eq(s.net, gross - math.floor(gross * 0.05), "чистая выручка")
+eq(s.profit, s.net - s.cost, "прибыль")
+eq(s.remainingQty, 10, "остаток рынка")
+-- безубыточность: продажа по ней окупает, на медь ниже — нет
+eq(Calc.NetRevenue(s.breakEven, 10, 0.05) >= s.cost, true, "безубыточность окупает")
+eq(Calc.NetRevenue(s.breakEven - 1, 10, 0.05) < s.cost, true, "безубыточность минимальна")
+
+-- выкуп всего рынка: цены продажи нет
+local all = Calc.Scenario({ levels = lv, buyUpTo = 20*G })
+eq(all.sellSource, "none", "рынок выкуплен целиком")
+eq(Calc.Best({ all }), nil, "без цены продажи не рекомендуем")
+
+-- перебор и выбор лучшего
+local sc = Calc.AllScenarios(lv, { cut = 0.05 })
+eq(#sc, 3, "сценариев по числу уровней")
+local best = Calc.Best(sc)
+eq(best.maxBuy, 10*G, "лучший порог — до 10з")
+local poor = Calc.AllScenarios(lv, { cut = 0.05, budget = 30*G })
+eq(Calc.Best(poor).maxBuy, 8*G, "бюджет ограничивает выбор")
+eq(Calc.Best(sc, 5.0), nil, "мин. ROI отсекает всё")
+
+-- медиана
+eq(Calc.Median({ 3, 1, 2 }), 2, "медиана нечётная")
+eq(Calc.Median({ 1, 2, 3, 4 }), 3, "медиана чётная (2.5 округляется)")
+eq(Calc.Median({}), nil, "медиана пустая")
+
+-- ликвидность: 10 шт, продаётся 4/день по 10з (P0), продаём по 20з с эластичностью 1 -> 2/день
+local l = Calc.Liquidity(s, { salesPerDay = 4, refPrice = 10*G, elasticity = 1, inflowPerDay = 0, cut = 0.05, horizonDays = 7 })
+eq(math.floor(l.salesPerDay * 1000 + 0.5), math.floor(4 * (10*G) / (20*G - 1) * 1000 + 0.5), "эластичность")
+eq(math.floor(l.days + 0.5), 5, "время распродажи ~5 дней")
+eq(l.defendCost, 0, "без конкурентов откупа нет")
+-- с притоком 1 шт/день: чистый спрос ~1/день, 10 дней, откупаем ~10 шт по 10з
+local l2 = Calc.Liquidity(s, { salesPerDay = 4, refPrice = 10*G, elasticity = 1, inflowPerDay = 1, cut = 0.05, horizonDays = 7 })
+eq(l2.days > 9.9 and l2.days < 10.1, true, "приток удлиняет распродажу")
+eq(l2.defendUnits, 10, "откуп конкурентов")
+eq(l2.stressProfit < l2.profit, true, "стресс хуже базового")
+-- приток больше спроса: удержать нельзя
+local l3 = Calc.Liquidity(s, { salesPerDay = 4, refPrice = 10*G, elasticity = 1, inflowPerDay = 3, horizonDays = 7 })
+eq(l3.fails, true, "корнер проваливается")
+-- без данных о продажах ликвидность не считается
+eq(Calc.Liquidity(s, {}), nil, "нет данных — нет расчёта")
+
+-- лучший с ликвидностью: порог 10з держится 10 дней > 7 горизонта -> отсекается
+for _, x in ipairs(sc) do
+  x.liq = Calc.Liquidity(x, { salesPerDay = 4, refPrice = 10*G, elasticity = 1, inflowPerDay = 1, cut = 0.05, horizonDays = 7 })
+end
+local bl = Calc.BestLiquid(sc)
+eq(bl and bl.maxBuy, 8*G, "ликвидность меняет рекомендацию")
+
+-- поток по сканам
+local snaps = {
+  { t = 0,     levels = { [10] = 10, [12] = 5 } },
+  { t = 43200, levels = { [10] = 8,  [12] = 5, [11] = 1 } },   -- продано 2, добавлено 1 за 12ч
+  { t = 86400, levels = { [10] = 6,  [12] = 5, [11] = 1 } },   -- продано 2 за 12ч
+}
+local v, w, h = Calc.EstimateFlow(snaps)
+eq(v, 4, "продаж в день по сканам")
+eq(w, 1, "новых лотов в день по сканам")
+eq(h, 24, "часов наблюдения")
+-- собственный выкуп пропускается
+local v2 = Calc.EstimateFlow({ { t = 0, levels = { [10] = 10 } }, { t = 600, levels = { [10] = 1 } } })
+eq(v2, nil, "свой выкуп не считается продажами")
+
+print(string.format("%d passed, %d failed", passed, failed))
+os.exit(failed == 0 and 0 or 1)

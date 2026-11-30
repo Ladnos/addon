@@ -1,0 +1,263 @@
+-- Perekup: получение данных — цены Auctionator, скан лотов аукциона, депозит.
+local ADDON, ns = ...
+local Data = {}
+ns.Data = Data
+
+local CALLER = "Perekup"
+
+-- ---------- предметы ----------
+
+local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+local GetItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+
+-- Разобрать ввод игрока: ссылка, ID или название (название работает, если предмет в кэше клиента).
+-- Возвращает itemID, itemLink (link может быть nil, если предмет ещё не загружен).
+function Data.ResolveItem(text)
+  if type(text) ~= "string" then return nil end
+  text = text:gsub("^%s+", ""):gsub("%s+$", "")
+  if text == "" then return nil end
+  local id = tonumber(text:match("|Hitem:(%d+)")) or tonumber(text)
+  if text:find("|Hitem:") then
+    return id, text:match("(|c.-|h|r)") or text
+  end
+  if not id and GetItemInfoInstant then
+    id = GetItemInfoInstant(text)
+  end
+  if not id then return nil end
+  local _, link = GetItemInfo(id)
+  return id, link
+end
+
+function Data.ItemName(itemID, link)
+  local name = GetItemInfo(link or itemID)
+  return name or ("item:" .. tostring(itemID))
+end
+
+function Data.VendorPrice(itemID)
+  local sell = select(11, GetItemInfo(itemID))
+  return sell or 0
+end
+
+-- ---------- Auctionator ----------
+
+function Data.HasAuctionator()
+  return Auctionator and Auctionator.API and Auctionator.API.v1 and true or false
+end
+
+-- Последняя минимальная цена из базы Auctionator (медь за штуку) или nil.
+function Data.AuctionatorPrice(itemID, link)
+  if not Data.HasAuctionator() then return nil end
+  local api = Auctionator.API.v1
+  local ok, price
+  if link and api.GetAuctionPriceByItemLink then
+    ok, price = pcall(api.GetAuctionPriceByItemLink, CALLER, link)
+    if ok and price then return price end
+  end
+  if itemID and api.GetAuctionPriceByItemID then
+    ok, price = pcall(api.GetAuctionPriceByItemID, CALLER, itemID)
+    if ok and price then return price end
+  end
+  return nil
+end
+
+-- Сколько дней назад Auctionator видел цену (0 = сегодня) или nil.
+function Data.AuctionatorAge(link)
+  if not (Data.HasAuctionator() and link and Auctionator.API.v1.GetAuctionAgeByItemLink) then return nil end
+  local ok, age = pcall(Auctionator.API.v1.GetAuctionAgeByItemLink, CALLER, link)
+  if ok then return age end
+  return nil
+end
+
+-- История минимальных цен из внутренней базы Auctionator (не публичный API, поэтому всё под pcall).
+-- Возвращает массив цен (медь) по дням, может быть пустым.
+function Data.AuctionatorHistory(itemID, link)
+  local prices = {}
+  if not (Auctionator and Auctionator.Database and Auctionator.Database.GetPriceHistory) then return prices end
+  local keys = {}
+  if link and Auctionator.Utilities then
+    for _, fn in ipairs({ "BasicDBKeyFromLink", "ItemKeyFromLink" }) do
+      local f = Auctionator.Utilities[fn]
+      if type(f) == "function" then
+        local ok, key = pcall(f, link)
+        if ok and type(key) == "string" then keys[#keys + 1] = key end
+      end
+    end
+  end
+  keys[#keys + 1] = tostring(itemID)
+  for _, key in ipairs(keys) do
+    local ok, history = pcall(Auctionator.Database.GetPriceHistory, Auctionator.Database, key)
+    if ok and type(history) == "table" and #history > 0 then
+      for _, day in ipairs(history) do
+        local p = type(day) == "table" and (day.minSeen or day.price)
+        if type(p) == "number" and p > 0 then prices[#prices + 1] = p end
+      end
+      if #prices > 0 then break end
+    end
+  end
+  return prices
+end
+
+-- ---------- депозит ----------
+
+-- duration: 1 = 12ч, 2 = 24ч, 3 = 48ч. Возвращает депозит за штуку и флаг "точно/оценка".
+function Data.DepositPerUnit(itemID, duration)
+  duration = duration or 1
+  if C_AuctionHouse and C_AuctionHouse.CalculateCommodityDeposit then
+    local ok, total = pcall(C_AuctionHouse.CalculateCommodityDeposit, itemID, duration, 100)
+    if ok and type(total) == "number" and total > 0 then
+      return math.floor(total / 100 + 0.5), true
+    end
+  end
+  -- Оценка: 15% цены продажи торговцу за 12 часов, x2 за 24ч, x4 за 48ч.
+  local mult = ({ 1, 2, 4 })[duration] or 1
+  return math.floor(Data.VendorPrice(itemID) * 0.15 * mult + 0.5), false
+end
+
+-- ---------- скан аукциона ----------
+
+local scan = { itemID = nil, itemKey = nil, callback = nil, kind = nil }
+local auctionOpen = false
+
+function Data.IsAuctionOpen()
+  return auctionOpen or (AuctionHouseFrame and AuctionHouseFrame:IsShown()) or false
+end
+
+local function finishCommodity(itemID)
+  local lots = {}
+  local n = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
+  for i = 1, n do
+    local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
+    if r and r.unitPrice and r.quantity then
+      -- свои лоты не выкупаем
+      local q = r.quantity - (r.numOwnerItems or 0)
+      if q > 0 then lots[#lots + 1] = { price = r.unitPrice, qty = q } end
+    end
+  end
+  return lots
+end
+
+local function finishItem(itemKey)
+  local lots = {}
+  local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
+  for i = 1, n do
+    local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+    if r and r.buyoutAmount and not r.containsOwnerItem then
+      local q = r.quantity or 1
+      if q < 1 then q = 1 end
+      -- buyoutAmount у предметов (не товаров) — цена всего лота
+      lots[#lots + 1] = { price = math.floor(r.buyoutAmount / q + 0.5), qty = q }
+    end
+  end
+  return lots
+end
+
+local function deliver(lots, err)
+  local cb = scan.callback
+  scan.itemID, scan.itemKey, scan.callback, scan.kind = nil, nil, nil, nil
+  if cb then cb(lots, err) end
+end
+
+local events = CreateFrame("Frame")
+events:RegisterEvent("AUCTION_HOUSE_SHOW")
+events:RegisterEvent("AUCTION_HOUSE_CLOSED")
+events:RegisterEvent("COMMODITY_SEARCH_RESULTS_UPDATED")
+events:RegisterEvent("ITEM_SEARCH_RESULTS_UPDATED")
+events:SetScript("OnEvent", function(_, event, arg1)
+  if event == "AUCTION_HOUSE_SHOW" then
+    auctionOpen = true
+    if ns.OnAuctionShow then ns.OnAuctionShow() end
+  elseif event == "AUCTION_HOUSE_CLOSED" then
+    auctionOpen = false
+    if scan.callback then deliver(nil, "Аукцион закрыт до окончания скана") end
+  elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+    if scan.itemID and arg1 == scan.itemID then
+      if not C_AuctionHouse.HasFullCommoditySearchResults(arg1) then
+        C_AuctionHouse.RequestMoreCommoditySearchResults(arg1)
+        return
+      end
+      deliver(finishCommodity(arg1))
+    end
+  elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+    if scan.itemKey and arg1 and arg1.itemID == scan.itemID then
+      if not C_AuctionHouse.HasFullItemSearchResults(scan.itemKey) then
+        C_AuctionHouse.RequestMoreItemSearchResults(scan.itemKey)
+        return
+      end
+      deliver(finishItem(scan.itemKey))
+    end
+  end
+end)
+
+-- Запросить все лоты товара на аукционе. callback(lots, err).
+function Data.ScanAuction(itemID, callback)
+  if not (C_AuctionHouse and C_AuctionHouse.SendSearchQuery) then
+    callback(nil, "В этом клиенте нет C_AuctionHouse")
+    return
+  end
+  if not Data.IsAuctionOpen() then
+    callback(nil, "Откройте аукцион, чтобы просканировать лоты")
+    return
+  end
+  local itemKey = C_AuctionHouse.MakeItemKey(itemID)
+  scan.itemID, scan.itemKey, scan.callback = itemID, itemKey, callback
+  local sorts = { { sortOrder = Enum.AuctionHouseSortOrder.Price, reverseSort = false } }
+  local ok, err = pcall(C_AuctionHouse.SendSearchQuery, itemKey, sorts, true)
+  if not ok then
+    deliver(nil, "Ошибка запроса: " .. tostring(err))
+    return
+  end
+  -- если ответ не пришёл (троттлинг сервера), сообщаем через 10 секунд
+  C_Timer.After(10, function()
+    if scan.callback == callback then
+      deliver(nil, "Аукцион не ответил, попробуйте ещё раз через пару секунд")
+    end
+  end)
+end
+
+-- ---------- история сканов (для оценки ликвидности) ----------
+
+local MAX_SNAPS = 60
+
+-- Сохранить снимок рынка: { [цена] = штук }.
+function Data.RecordScan(itemID, lots)
+  if not (PerekupDB and itemID and lots) then return end
+  PerekupDB.snaps = PerekupDB.snaps or {}
+  local key = tostring(itemID)
+  local list = PerekupDB.snaps[key] or {}
+  local levels = {}
+  for _, lot in ipairs(lots) do
+    levels[lot.price] = (levels[lot.price] or 0) + lot.qty
+  end
+  list[#list + 1] = { t = time(), levels = levels }
+  while #list > MAX_SNAPS do table.remove(list, 1) end
+  PerekupDB.snaps[key] = list
+end
+
+function Data.Snapshots(itemID)
+  return PerekupDB and PerekupDB.snaps and PerekupDB.snaps[tostring(itemID)] or {}
+end
+
+function Data.ClearSnapshots(itemID)
+  if PerekupDB and PerekupDB.snaps then PerekupDB.snaps[tostring(itemID)] = nil end
+end
+
+-- Сколько штук обычно висит на аукционе по данным Auctionator (поле available в истории), или nil.
+function Data.AuctionatorAvailable(itemID, link)
+  if not (Auctionator and Auctionator.Database and Auctionator.Database.GetPriceHistory) then return nil end
+  local keys = { tostring(itemID) }
+  if link and Auctionator.Utilities and Auctionator.Utilities.BasicDBKeyFromLink then
+    local ok, key = pcall(Auctionator.Utilities.BasicDBKeyFromLink, link)
+    if ok and type(key) == "string" then table.insert(keys, 1, key) end
+  end
+  for _, key in ipairs(keys) do
+    local ok, history = pcall(Auctionator.Database.GetPriceHistory, Auctionator.Database, key)
+    if ok and type(history) == "table" then
+      local vals = {}
+      for _, day in ipairs(history) do
+        if type(day) == "table" and type(day.available) == "number" then vals[#vals + 1] = day.available end
+      end
+      if #vals > 0 then return ns.Calc.Median(vals) end
+    end
+  end
+  return nil
+end

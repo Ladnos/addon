@@ -1,0 +1,84 @@
+-- Прогон аддона на заглушках WoW API: lua5.1 tests/smoke_test.lua
+-- Проверяет, что загрузка, выбор предмета, скан и расчёт не падают с ошибкой.
+local G = _G
+local handlers = {}
+local function obj()
+  local o = { _text = "", _shown = false, scripts = {} }
+  return setmetatable(o, { __index = function(t, k)
+    if k == "GetText" then return function(self) return self._text end end
+    if k == "SetText" then return function(self, v) self._text = v or "" end end
+    if k == "Show" then return function(self) self._shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end end
+    if k == "Hide" then return function(self) self._shown = false end end
+    if k == "IsShown" then return function(self) return self._shown end end
+    if k == "SetScript" then return function(self, n, f) self.scripts[n] = f end end
+    if k == "HookScript" then return function(self, n, f) self.scripts[n] = f end end
+    if k == "RegisterEvent" then return function(self, e) handlers[e] = handlers[e] or {}; table.insert(handlers[e], self) end end
+    if k == "CreateFontString" or k == "CreateTexture" then return function() return obj() end end
+    if k == "GetStringHeight" then return function() return 12 end end
+    if k == "GetWidth" then return function() return 630 end end
+    if k == "HasFocus" then return function() return false end end
+    if k == "TitleText" then local t = obj(); rawset(t, "x", 1); return t end
+    if k:match("^%u") then return function() end end
+    return nil
+  end })
+end
+G.CreateFrame = function() return obj() end
+G.UIParent = obj(); G.UISpecialFrames = {}; G.tinsert = table.insert
+G.GameTooltip = obj()
+G.time = os.time; G.date = os.date
+G.hooksecurefunc = function() end
+G.ChatEdit_InsertLink = function() end
+G.SlashCmdList = {}
+G.C_Timer = { After = function(_, f) f() end }
+G.Enum = { AuctionHouseSortOrder = { Price = 0 } }
+G.GetCursorInfo = function() end; G.ClearCursor = function() end
+local LINK = "|cffffffff|Hitem:2589::::::::|h[Linen Cloth]|h|r"
+G.C_Item = {
+  GetItemInfo = function(x) return "Linen Cloth", LINK, 1, 1, 1, "", "", 200, "", 1, 13 end,
+  GetItemInfoInstant = function() return 2589 end,
+  GetItemIconByID = function() return 1 end,
+}
+local results = {
+  { unitPrice = 500, quantity = 40 }, { unitPrice = 520, quantity = 60 },
+  { unitPrice = 700, quantity = 20, numOwnerItems = 5 }, { unitPrice = 1500, quantity = 200 },
+}
+G.C_AuctionHouse = {
+  MakeItemKey = function(id) return { itemID = id } end,
+  SendSearchQuery = function(key) for _, f in ipairs(handlers.COMMODITY_SEARCH_RESULTS_UPDATED) do f.scripts.OnEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", key.itemID) end end,
+  HasFullCommoditySearchResults = function() return true end,
+  GetNumCommoditySearchResults = function() return #results end,
+  GetCommoditySearchResultInfo = function(_, i) return results[i] end,
+  CalculateCommodityDeposit = function(_, d, q) return 3 * q end,
+}
+G.Auctionator = {
+  API = { v1 = {
+    GetAuctionPriceByItemLink = function() return 1000 end,
+    GetAuctionAgeByItemLink = function() return 0 end,
+  } },
+  Database = { GetPriceHistory = function() return { { minSeen = 900, available = 300 }, { minSeen = 1100, available = 250 }, { minSeen = 1000 } } end },
+}
+G.print = print
+
+local ns = {}
+for _, f in ipairs({ "Calc", "Data", "UI", "Perekup" }) do
+  assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns)
+end
+for _, f in ipairs(handlers.ADDON_LOADED) do f.scripts.OnEvent(f, "ADDON_LOADED", "Perekup") end
+for _, f in ipairs(handlers.AUCTION_HOUSE_SHOW) do f.scripts.OnEvent(f, "AUCTION_HOUSE_SHOW") end
+
+-- собрать весь выведенный текст
+local captured
+local origRender = ns.UI.Render
+ns.UI.Render = function(lines) captured = lines; return origRender(lines) end
+
+G.SlashCmdList.PEREKUP(LINK)
+-- второй скан через 2 часа: часть продана
+results[1].quantity = 30
+local realTime = os.time
+G.time = function() return realTime() + 7200 end
+G.SlashCmdList.PEREKUP("scan")
+
+local function flat(l) return type(l) == "table" and table.concat(l.cols, " | ") or l end
+for _, l in ipairs(captured) do print(flat(l)) end
+assert(#captured > 5, "вывод пустой")
+print("SMOKE OK")

@@ -1,0 +1,321 @@
+-- Perekup: чистая математика перекупа (без вызовов WoW API, тестируется в обычном Lua 5.1).
+-- Все суммы в меди (copper), 1 золото = 10000 меди.
+
+local _, ns = ...
+ns = ns or {}
+local Calc = {}
+ns.Calc = Calc
+
+local floor = math.floor
+
+-- Сгруппировать лоты по цене за штуку и отсортировать по возрастанию.
+-- lots: { {price = <медь за штуку>, qty = <штук>}, ... }
+-- Возвращает уровни: { {price=, qty=}, ... } с уникальными ценами.
+function Calc.Levels(lots)
+  local byPrice = {}
+  for _, lot in ipairs(lots or {}) do
+    local p, q = floor(tonumber(lot.price) or 0), floor(tonumber(lot.qty) or 0)
+    if p > 0 and q > 0 then
+      byPrice[p] = (byPrice[p] or 0) + q
+    end
+  end
+  local levels = {}
+  for p, q in pairs(byPrice) do
+    levels[#levels + 1] = { price = p, qty = q }
+  end
+  table.sort(levels, function(a, b) return a.price < b.price end)
+  return levels
+end
+
+-- Чистая выручка с продажи qty штук по цене sell с комиссией cut (0.05 = 5%).
+-- Комиссия аукциона берётся с суммы сделки и округляется вниз до меди.
+function Calc.NetRevenue(sell, qty, cut)
+  local gross = sell * qty
+  return gross - floor(gross * cut)
+end
+
+-- Минимальная цена продажи за штуку, при которой выкуп окупается (с учётом комиссии).
+function Calc.BreakEven(cost, qty, cut)
+  if qty <= 0 then return 0 end
+  local p = math.ceil(cost / (qty * (1 - cut)))
+  -- из-за округления комиссии проверяем и подтягиваем на медь
+  while Calc.NetRevenue(p, qty, cut) < cost do p = p + 1 end
+  return p
+end
+
+-- Полный расчёт одного сценария.
+-- opts:
+--   levels     — уровни цен (Calc.Levels)
+--   buyUpTo    — выкупаем все лоты с ценой <= buyUpTo
+--   sell       — цена перевыставления за штуку (если nil — ставим на 1 медь ниже первого оставшегося лота)
+--   cut        — комиссия аукциона (по умолчанию 0.05)
+--   depositPerUnit — депозит за штуку при выставлении (возвращается при продаже)
+function Calc.Scenario(opts)
+  local levels = opts.levels or {}
+  local cut = opts.cut or 0.05
+  local buyUpTo = opts.buyUpTo or 0
+  local depositPerUnit = opts.depositPerUnit or 0
+
+  local cost, qty, lastBought = 0, 0, nil
+  local nextPrice, remainingQty = nil, 0
+  for _, lv in ipairs(levels) do
+    if lv.price <= buyUpTo then
+      cost = cost + lv.price * lv.qty
+      qty = qty + lv.qty
+      lastBought = lv.price
+    else
+      nextPrice = nextPrice or lv.price
+      remainingQty = remainingQty + lv.qty
+    end
+  end
+
+  local sell = opts.sell
+  local sellSource = "manual"
+  if not sell or sell <= 0 then
+    if nextPrice then
+      sell = nextPrice - 1          -- подрезаем первый оставшийся лот на 1 медь
+      sellSource = "undercut"
+    else
+      sell = lastBought or 0        -- рынок выкуплен целиком: цену задаёт игрок
+      sellSource = "none"
+    end
+  end
+
+  local net = Calc.NetRevenue(sell, qty, cut)
+  local fee = sell * qty - net
+  local deposit = depositPerUnit * qty
+  local profit = net - cost
+  return {
+    qty = qty,
+    cost = cost,
+    avgBuy = qty > 0 and floor(cost / qty + 0.5) or 0,
+    maxBuy = lastBought or 0,
+    sell = sell,
+    sellSource = sellSource,
+    nextPrice = nextPrice,
+    remainingQty = remainingQty,
+    gross = sell * qty,
+    fee = fee,
+    net = net,
+    deposit = deposit,
+    investment = cost + deposit,          -- сколько золота нужно на руках
+    profit = profit,
+    roi = cost > 0 and profit / cost or 0,
+    breakEven = Calc.BreakEven(cost, qty, cut),
+    -- если не продастся и лот сгорит, депозит пропадает
+    lossIfExpired = deposit,
+  }
+end
+
+-- Перебрать все пороги выкупа (каждый уровень цены) и посчитать сценарии.
+-- Если sell не задан, цена продажи = следующий уровень минус 1 медь.
+-- budget (необязательно) — ограничение на вложения.
+function Calc.AllScenarios(levels, opts)
+  opts = opts or {}
+  local out = {}
+  for i, lv in ipairs(levels) do
+    local s = Calc.Scenario({
+      levels = levels,
+      buyUpTo = lv.price,
+      sell = opts.sell,
+      cut = opts.cut,
+      depositPerUnit = opts.depositPerUnit,
+    })
+    s.level = i
+    s.affordable = not opts.budget or opts.budget <= 0 or s.investment <= opts.budget
+    out[#out + 1] = s
+  end
+  return out
+end
+
+-- Лучший сценарий: максимальная прибыль среди доступных по бюджету и с положительной прибылью.
+-- minRoi (необязательно) — отсечь сценарии с ROI ниже порога (например 0.1 = 10%).
+function Calc.Best(scenarios, minRoi)
+  local best
+  for _, s in ipairs(scenarios) do
+    if s.affordable and s.sellSource ~= "none" and s.profit > 0 and s.roi >= (minRoi or 0) then
+      if not best or s.profit > best.profit then best = s end
+    end
+  end
+  return best
+end
+
+-- ---------- ликвидность и удержание цены ----------
+--
+-- Модель (упрощённый "корнеринг" рынка):
+--   V(S) = V0 * (S / P0)^(-e)  — продажи в день по нашей цене S. V0 — продажи в день по обычной
+--                                цене P0 (медиана), e — эластичность спроса (1 = поднял цену вдвое,
+--                                продаж стало вдвое меньше).
+--   W                         — сколько новых штук в день выставляют конкуренты. Чтобы удержать цену,
+--                                их приходится откупать (по цене inflowPrice) и продавать вместе со своими.
+--   Чистый спрос D = V - W. Если D <= 0, удержать цену нельзя: рынок наполняется быстрее, чем продаётся.
+--   Время распродажи T = Q / D дней.
+--   За это время откупаем W*T штук, продаём V*T штук.
+--   Сгоревшие депозиты: каждая штука висит в среднем T/2 дней и переставляется каждые d дней.
+--   Прибыль = выручка - закупка - откуп конкурентов - сгоревшие депозиты.
+--   Стресс-тест: на день H сдаёмся и сливаем остаток по P0.
+--
+-- p: salesPerDay (V0), refPrice (P0), elasticity (e, по умолчанию 1), inflowPerDay (W, по умолчанию 0),
+--    inflowPrice (по умолчанию P0 или средняя закупка), durationDays (d, по умолчанию 2),
+--    depositPerUnit, horizonDays (H, по умолчанию 7), cut.
+function Calc.Liquidity(s, p)
+  local V0 = tonumber(p.salesPerDay)
+  if not V0 or V0 <= 0 or s.qty <= 0 or s.sellSource == "none" then return nil end
+  local cut = p.cut or 0.05
+  local P0 = p.refPrice
+  local e = p.elasticity or 1
+  local S = s.sell
+  local V = V0
+  if P0 and P0 > 0 and S > 0 then V = V0 * (S / P0) ^ (-e) end
+  local W = p.inflowPerDay or 0
+  local inflowPrice = p.inflowPrice or P0 or s.avgBuy
+  local d = p.durationDays or 2
+  local dep = p.depositPerUnit or 0
+  local H = p.horizonDays or 7
+  local dumpPrice = P0 or s.avgBuy
+
+  local r = { salesPerDay = V, inflowPerDay = W, netDemand = V - W, horizon = H }
+  if V - W <= 0 then
+    r.fails = true
+    -- что будет, если всё же держать цену H дней и потом слить
+    local defend = W * H
+    local sold = V * H
+    local left = s.qty + defend - sold
+    r.stressProfit = Calc.NetRevenue(S, floor(sold), cut) + Calc.NetRevenue(dumpPrice, floor(left), cut)
+      - s.cost - floor(defend * inflowPrice) - floor(dep * sold * H / (2 * d))
+    return r
+  end
+
+  local T = s.qty / (V - W)
+  local defendUnits = W * T
+  local sold = V * T
+  r.days = T
+  r.defendUnits = floor(defendUnits + 0.5)
+  r.defendCost = floor(defendUnits * inflowPrice + 0.5)
+  r.lostDeposit = floor(dep * sold * T / (2 * d) + 0.5)
+  r.revenue = Calc.NetRevenue(S, floor(sold + 0.5), cut)
+  r.profit = r.revenue - s.cost - r.defendCost - r.lostDeposit
+  r.profitPerDay = T > 0 and r.profit / T or r.profit
+  r.peakCapital = s.investment + r.defendCost
+  r.roi = r.peakCapital > 0 and r.profit / r.peakCapital or 0
+
+  -- стресс: на день H (если не успели) сдаёмся и сливаем остаток по P0
+  local h = math.min(T, H)
+  local soldH = V * h
+  local defendH = W * h
+  local leftH = s.qty + defendH - soldH
+  r.stressProfit = Calc.NetRevenue(S, floor(soldH + 0.5), cut) + Calc.NetRevenue(dumpPrice, floor(leftH + 0.5), cut)
+    - s.cost - floor(defendH * inflowPrice + 0.5) - floor(dep * soldH * h / (2 * d) + 0.5)
+  -- мгновенный обвал: сразу сливаем всё по P0
+  r.crashProfit = Calc.NetRevenue(dumpPrice, s.qty, cut) - s.cost
+  return r
+end
+
+-- Оценить поток продаж и новых лотов по последовательным сканам.
+-- snaps: { {t = <секунды>, levels = { [price] = qty }}, ... } по возрастанию времени.
+-- Уменьшение количества = продажи (или снятия), увеличение = новые лоты.
+-- Пары с резким падением (>40% рынка менее чем за час) считаем собственным выкупом и пропускаем.
+-- Возвращает salesPerDay, inflowPerDay, hoursObserved или nil.
+function Calc.EstimateFlow(snaps)
+  local sold, added, seconds = 0, 0, 0
+  for i = 2, #(snaps or {}) do
+    local a, b = snaps[i - 1], snaps[i]
+    local dt = (b.t or 0) - (a.t or 0)
+    if dt >= 300 and dt <= 3 * 86400 then
+      local down, up, totalA = 0, 0, 0
+      local prices = {}
+      for p, q in pairs(a.levels) do prices[p] = true; totalA = totalA + q end
+      for p in pairs(b.levels) do prices[p] = true end
+      for p in pairs(prices) do
+        local diff = (b.levels[p] or 0) - (a.levels[p] or 0)
+        if diff < 0 then down = down - diff else up = up + diff end
+      end
+      local selfBuyout = dt < 3600 and totalA > 0 and down > 0.4 * totalA
+      if not selfBuyout then
+        sold, added, seconds = sold + down, added + up, seconds + dt
+      end
+    end
+  end
+  if seconds <= 0 then return nil end
+  local days = seconds / 86400
+  return sold / days, added / days, seconds / 3600
+end
+
+-- Лучший сценарий с учётом ликвидности (s.liq заполнен Calc.Liquidity):
+-- исключаем сценарии, где цену не удержать или распродажа дольше горизонта, выбираем макс. прибыль.
+-- Если ликвидность не задана ни для одного сценария — обычный Calc.Best.
+function Calc.BestLiquid(scenarios, minRoi)
+  local any = false
+  local best
+  for _, s in ipairs(scenarios) do
+    local l = s.liq
+    if l then
+      any = true
+      if s.affordable and s.sellSource ~= "none" and not l.fails and l.days <= l.horizon and l.profit > 0 and l.roi >= (minRoi or 0) then
+        if not best or l.profit > best.liq.profit then best = s end
+      end
+    end
+  end
+  if not any then return Calc.Best(scenarios, minRoi) end
+  return best
+end
+
+-- Медиана списка чисел.
+function Calc.Median(values)
+  local t = {}
+  for _, v in ipairs(values or {}) do
+    if type(v) == "number" and v > 0 then t[#t + 1] = v end
+  end
+  if #t == 0 then return nil end
+  table.sort(t)
+  local n = #t
+  if n % 2 == 1 then return t[(n + 1) / 2] end
+  return floor((t[n / 2] + t[n / 2 + 1]) / 2 + 0.5)
+end
+
+-- ---------- деньги ----------
+
+-- Разобрать строку с ценой в медь.
+-- Понимает: "12.5" (золото), "12g 34s 5c", "12з 34с 5м", "12 34 05" не поддерживается.
+function Calc.ParseMoney(text)
+  if type(text) == "number" then return floor(text * 10000 + 0.5) end
+  if type(text) ~= "string" then return nil end
+  local s = text:lower():gsub(",", "."):gsub("%s+", "")
+  if s == "" then return nil end
+  local plain = tonumber(s)
+  if plain then return floor(plain * 10000 + 0.5) end
+
+  -- русские буквы в UTF-8: з = \208\183, с = \209\129, м = \208\188 (и заглавные)
+  s = s:gsub("\208\151", "g"):gsub("\208\183", "g")   -- З з
+       :gsub("\208\161", "s"):gsub("\209\129", "s")   -- С с
+       :gsub("\208\156", "c"):gsub("\208\188", "c")   -- М м
+  local total, matched = 0, false
+  for num, unit in s:gmatch("(%d+%.?%d*)([gsc])") do
+    local n = tonumber(num)
+    if unit == "g" then total = total + n * 10000
+    elseif unit == "s" then total = total + n * 100
+    else total = total + n end
+    matched = true
+  end
+  if not matched then return nil end
+  -- в строке не должно остаться мусора
+  if s:gsub("%d+%.?%d*[gsc]", "") ~= "" then return nil end
+  return floor(total + 0.5)
+end
+
+-- Короткая запись денег без иконок: "12з 34с 5м".
+function Calc.FormatMoney(copper)
+  copper = floor(tonumber(copper) or 0)
+  local sign = ""
+  if copper < 0 then sign, copper = "-", -copper end
+  local g = floor(copper / 10000)
+  local s = floor(copper / 100) % 100
+  local c = copper % 100
+  local parts = {}
+  if g > 0 then parts[#parts + 1] = g .. "з" end
+  if s > 0 then parts[#parts + 1] = s .. "с" end
+  if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "м" end
+  return sign .. table.concat(parts, " ")
+end
+
+return Calc
