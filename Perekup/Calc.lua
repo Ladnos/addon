@@ -122,12 +122,13 @@ end
 function Calc.ForPrice(levels, P, opts)
   opts = opts or {}
   local s = Calc.Scenario({
-    levels = levels, buyUpTo = P - 1, sell = P,
+    levels = levels, buyUpTo = opts.buyEqual and P or (P - 1), sell = P,
     cut = opts.cut, depositPerUnit = opts.depositPerUnit, ownQty = opts.ownQty, ownCost = opts.ownCost,
   })
   local equal, above, nextAbove = 0, 0, nil
   for _, lv in ipairs(levels) do
-    if lv.price == P then equal = equal + lv.qty
+    if lv.price == P then
+      if not opts.buyEqual then equal = equal + lv.qty end
     elseif lv.price > P then
       above = above + lv.qty
       nextAbove = nextAbove or lv.price
@@ -212,22 +213,25 @@ function Calc.Liquidity(s, p)
   local dep = p.depositPerUnit or 0
   local H = p.horizonDays or 7
   local dumpPrice = P0 or s.avgBuy
+  -- лоты конкурентов ровно по нашей цене (не выкупаем): продаются наравне с нашими и делят покупателей
+  local E = s.equalQty or 0
+  local share = (Q + E) > 0 and Q / (Q + E) or 1
 
-  local r = { salesPerDay = V, inflowPerDay = W, netDemand = V - W, horizon = H }
+  local r = { equalQty = E, salesPerDay = V, inflowPerDay = W, netDemand = V - W, horizon = H }
   if V - W <= 0 then
     r.fails = true
     -- что будет, если всё же держать цену H дней и потом слить
     local defend = W * H
-    local sold = V * H
+    local sold = V * H * share
     local left = Q + defend - sold
     r.stressProfit = Calc.NetRevenue(S, floor(sold), cut) + Calc.NetRevenue(dumpPrice, floor(left), cut)
       - s.cost - ownValue - floor(defend * inflowPrice) - floor(dep * sold * H / (2 * d))
     return r
   end
 
-  local T = Q / (V - W)
+  local T = (Q + E) / (V - W)
   local defendUnits = W * T
-  local sold = V * T
+  local sold = V * T - E
   r.days = T
   r.defendUnits = floor(defendUnits + 0.5)
   r.defendCost = floor(defendUnits * inflowPrice + 0.5)
@@ -240,7 +244,7 @@ function Calc.Liquidity(s, p)
 
   -- стресс: на день H (если не успели) сдаёмся и сливаем остаток по P0
   local h = math.min(T, H)
-  local soldH = V * h
+  local soldH = math.min(V * h * share, Q + W * h)
   local defendH = W * h
   local leftH = Q + defendH - soldH
   r.stressProfit = Calc.NetRevenue(S, floor(soldH + 0.5), cut) + Calc.NetRevenue(dumpPrice, floor(leftH + 0.5), cut)
@@ -434,7 +438,7 @@ function Calc.SuggestPrice(levels, o)
   local best
   for _, P in ipairs(cands) do
     local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget,
-      ownQty = o.ownQty, ownCost = o.ownCost })
+      ownQty = o.ownQty, ownCost = o.ownCost, buyEqual = o.buyEqual })
     if sc.qty > 0 or (sc.ownQty or 0) > 0 then
       local l = Calc.Liquidity(sc, lp)
       local v = Calc.Verdict(sc, l, vp)

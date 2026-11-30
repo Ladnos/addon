@@ -201,7 +201,7 @@ eq(so.sellQty, 15, "продаём выкупленные + свои")
 eq(so.ownValue, 45*G, "стоимость своих")
 eq(so.profit, Calc.NetRevenue(12*G, 15, 0.05) - so.cost - 45*G, "прибыль с учётом своих")
 local lo = Calc.Liquidity(so, { salesPerDay = 4, refPrice = 10*G, elasticity = 0, horizonDays = 30 })
-eq(math.floor(lo.days * 100 + 0.5), 375, "свои удлиняют распродажу (15/4)")
+eq(math.floor(lo.days * 100 + 0.5), 475, "свои и чужие по той же цене удлиняют распродажу ((15+4)/4)")
 local onlyOwn = Calc.ForPrice(Calc.Levels({ {price=20*G, qty=3} }), 12*G, { ownQty = 5, ownCost = 9*G })
 eq(Calc.Verdict(onlyOwn, nil, {}).reasons[1] ~= "дешевле этой цены лотов нет — выкупать нечего", true, "только свои — есть что продавать")
 local so2 = Calc.SuggestPrice(Calc.Levels({ {price=20*G, qty=3} }), { cut = 0.05, ownQty = 5, ownCost = 9*G,
@@ -231,6 +231,18 @@ eq(led.items[1].realized, 90*G - 6*10*G - 2*G, "прибыль по продан
 eq(led.items[1].stockValue, 4*10*G, "деньги в запасе")
 eq(led.order[1].itemID, 1, "сортировка по прибыли по проданному")
 eq(Calc.LedgerSummary({ { t = 1, kind = "sale", itemID = 1, qty = 1, amount = G } }, 10).total.income, 0, "фильтр по периоду")
+
+-- лоты конкурентов ровно по нашей цене
+local lvE = Calc.Levels({ {price=10*G, qty=6}, {price=12*G, qty=4}, {price=20*G, qty=10} })
+local sE = Calc.ForPrice(lvE, 12*G, { cut = 0.05 })
+eq(sE.qty, 6, "по нашей цене не выкупаем по умолчанию")
+eq(sE.equalQty, 4, "по нашей цене — конкуренты")
+local lE = Calc.Liquidity(sE, { salesPerDay = 2, refPrice = 12*G, elasticity = 0, horizonDays = 30 })
+eq(lE.days, 5, "их продажи удлиняют нашу распродажу: (6+4)/2")
+eq(lE.revenue, Calc.NetRevenue(12*G, 6, 0.05), "их выручка не наша")
+local sB = Calc.ForPrice(lvE, 12*G, { cut = 0.05, buyEqual = true })
+eq(sB.qty, 10, "с настройкой — выкупаем и по нашей цене")
+eq(sB.equalQty, 0, "после выкупа конкурентов по нашей цене нет")
 
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

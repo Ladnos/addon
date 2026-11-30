@@ -230,7 +230,8 @@ local function detailLines(r)
     end
     add(string.format("Депозит за выставление: %s (вернётся при продаже)", M(s.deposit)))
     if s.equalQty > 0 then
-      add(string.format("По этой же цене уже висит %d шт конкурентов — они продаются наравне с вами", s.equalQty))
+      add(string.format("По этой же цене висит %d шт конкурентов: не выкупаем, они делят с вами покупателей, распродажа из-за них дольше. " ..
+        "Забрать их можно, включив в «Настройках» «Выкупать и лоты по моей цене» (минус 5%% комиссии на каждой).", s.equalQty))
     end
     if l and not l.fails then
       add(string.format("Удержание цены: ~%s в день (≈%.1f шт/день), за %.1f дн. — %s",
@@ -525,6 +526,16 @@ local function BuildSettings(parent)
   check("followAuction", "Брать товар, выбранный в окне аукциона", -252)
   check("autoScan", "Сканировать сразу, когда товар выбран в окне Перекупа при открытом аукционе", -276)
   check("ideasAfterScan", "Искать идеи после полного скана Auctionator", -300)
+  Label(p, "Выкуп", 362, -210, "GameFontNormal")
+  local cbE = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
+  cbE:SetSize(24, 24)
+  cbE:SetPoint("TOPLEFT", 362, -228)
+  Label(p, "Выкупать и лоты по моей цене", 390, -234, "GameFontHighlightSmall")
+  cbE.load = function() cbE:SetChecked(db().buyEqual == true) end
+  cbE:SetScript("OnClick", function(self) db().buyEqual = self:GetChecked() and true or false; UI.Refresh() end)
+  Tooltip(cbE, "Выключено: лоты конкурентов ровно по вашей цене не выкупаются, они продаются вместе с вашими и удлиняют распродажу. " ..
+    "Включено: выкупаются, но вы платите за них вашу цену и теряете 5% комиссии при перепродаже.")
+  fields[#fields + 1] = cbE
 
   p.load = function() for _, f in ipairs(fields) do f.load() end end
   p:SetScript("OnShow", p.load)

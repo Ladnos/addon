@@ -96,6 +96,7 @@ function Model.Compute()
   r.ownCost = db.ownCost or math.floor(r.refPrice * (1 - cut) + 0.5)
   r.ownCostManual = db.ownCost ~= nil
   local own = { ownQty = r.ownQty, ownCost = r.ownCost }
+  r.buyEqual = db.buyEqual == true
   local _, durDays = Model.Duration()
   local liqParams = {
     salesPerDay = r.V0, refPrice = r.refPrice, elasticity = db.elasticity or 1, inflowPerDay = r.W,
@@ -118,7 +119,7 @@ function Model.Compute()
   -- подбор цены
   r.sug = Calc.SuggestPrice(levels, {
     cut = cut, depositPerUnit = deposit, budget = r.budget, liq = liqParams, verdict = verdictOpts,
-    ownQty = own.ownQty, ownCost = own.ownCost,
+    ownQty = own.ownQty, ownCost = own.ownCost, buyEqual = r.buyEqual,
   })
   if state.manualSell then
     r.sell, r.suggested = state.manualSell, false
@@ -128,7 +129,7 @@ function Model.Compute()
 
   if r.sell then
     r.s = Calc.ForPrice(levels, r.sell, { cut = cut, depositPerUnit = deposit, budget = r.budget,
-      ownQty = own.ownQty, ownCost = own.ownCost })
+      ownQty = own.ownQty, ownCost = own.ownCost, buyEqual = r.buyEqual })
     r.l = Calc.Liquidity(r.s, liqParams)
     r.v = Calc.Verdict(r.s, r.l, verdictOpts)
     -- прибыль для показа: с удержанием, если его можно посчитать
