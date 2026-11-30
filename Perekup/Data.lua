@@ -170,20 +170,29 @@ events:SetScript("OnEvent", function(_, event, arg1)
     auctionOpen = false
     if scan.callback then deliver(nil, "Аукцион закрыт до окончания скана") end
   elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" then
+    if not arg1 then return end
+    if not C_AuctionHouse.HasFullCommoditySearchResults(arg1) then
+      C_AuctionHouse.RequestMoreCommoditySearchResults(arg1)
+      return
+    end
+    local lots = finishCommodity(arg1)
     if scan.itemID and arg1 == scan.itemID then
-      if not C_AuctionHouse.HasFullCommoditySearchResults(arg1) then
-        C_AuctionHouse.RequestMoreCommoditySearchResults(arg1)
-        return
-      end
-      deliver(finishCommodity(arg1))
+      deliver(lots)
+    elseif ns.OnAuctionResults then
+      -- игрок сам выбрал товар в окне аукциона
+      ns.OnAuctionResults(arg1, lots)
     end
   elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
-    if scan.itemKey and arg1 and arg1.itemID == scan.itemID then
-      if not C_AuctionHouse.HasFullItemSearchResults(scan.itemKey) then
-        C_AuctionHouse.RequestMoreItemSearchResults(scan.itemKey)
-        return
-      end
-      deliver(finishItem(scan.itemKey))
+    if not (arg1 and arg1.itemID) then return end
+    if not C_AuctionHouse.HasFullItemSearchResults(arg1) then
+      C_AuctionHouse.RequestMoreItemSearchResults(arg1)
+      return
+    end
+    local lots = finishItem(arg1)
+    if scan.itemKey and arg1.itemID == scan.itemID then
+      deliver(lots)
+    elseif ns.OnAuctionResults then
+      ns.OnAuctionResults(arg1.itemID, lots)
     end
   end
 end)
@@ -228,7 +237,10 @@ function Data.RecordScan(itemID, lots)
   for _, lot in ipairs(lots) do
     levels[lot.price] = (levels[lot.price] or 0) + lot.qty
   end
-  list[#list + 1] = { t = time(), levels = levels }
+  -- снимки чаще раза в 5 минут не сохраняем: для оценки продаж нужен промежуток
+  local now = time()
+  if #list > 0 and now - (list[#list].t or 0) < 300 then return end
+  list[#list + 1] = { t = now, levels = levels }
   while #list > MAX_SNAPS do table.remove(list, 1) end
   PerekupDB.snaps[key] = list
 end

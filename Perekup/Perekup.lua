@@ -2,7 +2,7 @@
 local ADDON, ns = ...
 local UI = ns.UI
 
-local defaults = { cut = 0.05, minRoi = 0, horizon = 7, elasticity = 1, durationHours = 48, autoScan = true }
+local defaults = { cut = 0.05, minRoi = 0, horizon = 7, elasticity = 1, durationHours = 48, autoScan = true, ahPanel = true, followAuction = true }
 
 local function print_(msg) print("|cff33ff99Перекуп:|r " .. msg) end
 
@@ -27,7 +27,11 @@ loader:SetScript("OnEvent", function(self, _, name)
 end)
 
 ns.OnAuctionShow = function()
-  if PerekupFrame and PerekupFrame:IsShown() and PerekupDB.autoScan then UI.Scan() end
+  if PerekupFrame and PerekupFrame:IsShown() and PerekupDB.autoScan and ns.Model.state.itemID then UI.Scan() end
+end
+
+ns.OnAuctionResults = function(itemID, lots)
+  if PerekupDB then UI.OnAuctionResults(itemID, lots) end
 end
 
 SLASH_PEREKUP1 = "/perekup"
