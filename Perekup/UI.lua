@@ -368,6 +368,14 @@ local function ideaLines()
     return lines
   end
   add(string.format("|cffaaaaaaОбновлено в %s, проверено %d товаров.|r", date("%H:%M", I.time), I.checked))
+  local ck = I.check
+  if ck.running then
+    add(string.format("|cff66ccffПроверяю сканом: %d из %d...|r", ck.done, ck.total))
+  elseif ck.nextRun then
+    add(string.format("|cffaaaaaaСледующая проверка сканом в %s.|r", date("%H:%M", ck.nextRun)))
+  else
+    add("|cffaaaaaaОткройте аукцион и нажмите «Проверить все»: каждый товар будет просканирован, строки получат точный вердикт.|r")
+  end
   add({ color = "|cffffd100", x = IDEA_X, cols = { "Товар", "Сейчас", "Обычно", "Прод./д", "Продавать", "Прибыль~", "Вердикт" } })
   for _, it in ipairs(I.list) do
     local name, link = ((C_Item and C_Item.GetItemInfo) or GetItemInfo)(it.itemID)
@@ -522,6 +530,10 @@ function UI.Refresh()
     UI.Render(ledgerLines())
   end
   frame.ideasBtn:SetShown(activeTab == "ideas")
+  frame.checkAllBtn:SetShown(activeTab == "ideas")
+  frame.recheck:SetShown(activeTab == "ideas")
+  frame.recheck:SetChecked(PerekupDB.ideasRecheck == true)
+  frame.checkAllBtn:SetText(ns.Ideas.check.running and "Стоп" or "Проверить все")
   frame.ledgerBar:SetShown(activeTab == "ledger")
   frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas")
   if activeTab == "ledger" then
@@ -751,6 +763,20 @@ local function Build()
   f.scroll, f.scrollChild, f.pool, f.rowPool = scroll, child, {}, {}
   f.ideasBtn = Button(f, "Найти идеи", 120, function() ns.Ideas.Run() end)
   f.ideasBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+  -- проверка всех идей сканом при открытом аукционе
+  f.checkAllBtn = Button(f, "Проверить все", 130, function() ns.Ideas.CheckAll() end)
+  f.checkAllBtn:SetPoint("RIGHT", f.ideasBtn, "LEFT", -6, 0)
+  Tooltip(f.checkAllBtn, "При открытом аукционе по очереди сканирует все товары из списка (с паузами под лимит запросов) " ..
+    "и ставит каждой строке точный вердикт «(скан)». Нажмите ещё раз, чтобы остановить.")
+  f.recheck = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+  f.recheck:SetSize(22, 22)
+  f.recheck:SetPoint("RIGHT", f.checkAllBtn, "LEFT", -170, 0)
+  local rl = f.recheck:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  rl:SetPoint("LEFT", f.recheck, "RIGHT", 2, 0)
+  rl:SetText("повторять каждые 15 мин")
+  f.recheck:SetScript("OnClick", function(self) db().ideasRecheck = self:GetChecked() and true or false end)
+  Tooltip(f.recheck, "Пока открыт аукцион, повторять проверку всех идей каждые 15 минут. " ..
+    "По нескольким сканам аддон видит, сколько реально продаётся и как быстро подрезают, и прогноз становится точным.")
   -- панель вкладки «Доход»: период и отслеживание текущего товара
   f.ledgerBar = CreateFrame("Frame", nil, f)
   f.ledgerBar:SetSize(440, 22)

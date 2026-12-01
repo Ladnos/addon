@@ -118,6 +118,19 @@ end
 local scan = { itemID = nil, itemKey = nil, callback = nil, kind = nil }
 local auctionOpen = false
 
+function Data.IsScanning()
+  return scan.callback ~= nil
+end
+
+-- Готов ли сервер принять следующий запрос (лимит запросов аукциона).
+function Data.AuctionReady()
+  if C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady then
+    local ok, ready = pcall(C_AuctionHouse.IsThrottledMessageSystemReady)
+    if ok then return ready and true or false end
+  end
+  return true
+end
+
 function Data.IsAuctionOpen()
   return auctionOpen or (AuctionHouseFrame and AuctionHouseFrame:IsShown()) or false
 end

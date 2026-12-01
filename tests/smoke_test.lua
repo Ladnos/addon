@@ -148,6 +148,15 @@ local found = false
 for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then found = true; l.onClick() end end
 assert(found, "строки идей не кликаются")
 assert(ns.Model.state.itemID == 4306, "клик по идее не выбрал товар")
+-- «Проверить все»: каждый товар сканируется, строка получает вердикт «(скан)», товар в окне не меняется
+ns.Model.SetItem(2589, LINK)
+ns.Ideas.list[1].checked = nil
+ns.Ideas.CheckAll()
+assert(not ns.Ideas.check.running, "проверка не завершилась")
+assert(ns.Ideas.list[1].checked ~= nil, "строка идеи не получила вердикт скана")
+assert(ns.Model.state.itemID == 2589, "проверка сбила товар в окне")
+assert(#ns.Data.Snapshots(4306) > 0, "скан проверки не записан в историю")
+ns.UI.ShowTab("ideas")
 -- свои лоты видны в расчёте
 local ownSeen = false
 results[3].numOwnerItems = 5

@@ -11,7 +11,10 @@ local KEEP = 40
 local function finish(found)
   Calc.RankIdeas(found)
   local list = {}
-  for i = 1, math.min(KEEP, #found) do list[i] = found[i] end
+  -- проверки сканом из прошлого списка сохраняем
+  local old = {}
+  for _, it in ipairs(Ideas.list) do if it.checked then old[it.itemID] = it.checked end end
+  for i = 1, math.min(KEEP, #found) do list[i] = found[i]; list[i].checked = old[found[i].itemID] end
   Ideas.list, Ideas.running, Ideas.time = list, false, time()
   local good = 0
   for _, it in ipairs(list) do if it.verdict == "go" or it.verdict == "check" then good = good + 1 end end
@@ -65,6 +68,88 @@ function Ideas.Checked(r)
       return
     end
   end
+end
+
+-- ---------- «Проверить все»: скан каждого товара из списка при открытом аукционе ----------
+-- Поиск на аукционе не требует клика, только покупка. Запросы идут по одному, с паузой и ожиданием
+-- готовности сервера (лимит запросов). Каждый скан пишется в историю сканов товара, поэтому при повторных
+-- проверках появляется точная скорость продаж и подрезки.
+Ideas.check = { running = false, done = 0, total = 0, queue = nil, nextRun = nil }
+local check = Ideas.check
+local REPEAT = 15 * 60
+local PAUSE = 1.5
+
+-- Отсортировать с учётом проверок: проверенные сканом — по их вердикту и прибыли.
+function Ideas.Resort()
+  local eff = {}
+  for _, it in ipairs(Ideas.list) do
+    local c = it.checked
+    eff[#eff + 1] = { verdict = c and c.verdict or it.verdict, profit = (c and c.profit) or it.profit or 0, it = it }
+  end
+  Calc.RankIdeas(eff)
+  for i, e in ipairs(eff) do Ideas.list[i] = e.it end
+end
+
+local function say(t) print("|cff33ff99Перекуп:|r " .. t) end
+
+local function stopCheck(msg)
+  check.running, check.queue = false, nil
+  if msg then say(msg) end
+  if ns.UI then ns.UI.Refresh() end
+end
+
+local step
+local function scheduleRepeat()
+  if PerekupDB.ideasRecheck and Data.IsAuctionOpen() then
+    check.nextRun = time() + REPEAT
+    C_Timer.After(REPEAT, function()
+      if check.nextRun and time() >= check.nextRun - 1 and not check.running and Data.IsAuctionOpen() then
+        Ideas.CheckAll()
+      end
+    end)
+  else
+    check.nextRun = nil
+  end
+end
+
+step = function()
+  if not check.running then return end
+  if not Data.IsAuctionOpen() then stopCheck("проверка остановлена: аукцион закрыт."); return end
+  if Data.IsScanning() or not Data.AuctionReady() then C_Timer.After(0.5, step); return end
+  local id = table.remove(check.queue, 1)
+  if not id then
+    Ideas.Resort()
+    local good = 0
+    for _, it in ipairs(Ideas.list) do if it.checked and it.checked.verdict == "go" then good = good + 1 end end
+    stopCheck(string.format("проверено сканом %d товаров, «стоит»: %d.", check.done, good))
+    scheduleRepeat()
+    return
+  end
+  Data.ScanAuction(id, function(lots, err)
+    if lots then
+      local r = Model.ComputeFor(id, lots)
+      if r and r.status ~= "ok" then
+        -- лотов нет: отметим, чтобы строка не висела «проверить»
+        for _, it in ipairs(Ideas.list) do
+          if it.itemID == id then it.checked = { verdict = "no", profit = 0, time = time(), reason = "на аукционе нет лотов" } end
+        end
+      end
+    end
+    check.done = check.done + 1
+    if ns.UI then ns.UI.Refresh() end
+    C_Timer.After(PAUSE, step)
+  end)
+end
+
+function Ideas.CheckAll()
+  if check.running then stopCheck("проверка остановлена."); return end
+  if not Data.IsAuctionOpen() then say("откройте аукцион, чтобы проверить идеи сканом."); return end
+  if #Ideas.list == 0 then say("список идей пуст: сначала «Найти идеи»."); return end
+  check.queue = {}
+  for _, it in ipairs(Ideas.list) do check.queue[#check.queue + 1] = it.itemID end
+  check.running, check.done, check.total, check.nextRun = true, 0, #check.queue, nil
+  if ns.UI then ns.UI.Refresh() end
+  step()
 end
 
 -- автозапуск после полного скана Auctionator
