@@ -382,5 +382,23 @@ local sgF = Calc.SuggestPrice(lvF, { forecast = true, cut = 0.05,
 eq(sgF and sgF.price, 149, "по прогнозу выгодно выставить на 1м ниже следующего лота")
 eq(sgF and sgF.liq.forecast, true, "подбор по прогнозу")
 
+
+-- снятые и истёкшие лоты дороже самой дешёвой уцелевшей — не продажи
+local flC = Calc.EstimateFlow({
+  { t = 0, levels = { [100] = 10, [120] = 50, [150] = 30 } },
+  { t = 86400, levels = { [100] = 4, [150] = 30 } },
+})
+eq(flC.sales, 6, "продано только снизу")
+eq(flC.cancelled, 50, "лоты по 120 сняты, а не проданы")
+local flS = Calc.EstimateFlow({
+  { t = 0, levels = { [100] = 10, [120] = 50 } },
+  { t = 86400, levels = { [120] = 40 } },
+})
+eq(flS.sales, 20, "нижний уровень раскуплен и ещё 10 со следующего")
+local sgR = Calc.SuggestPrice(lvF, { forecast = true, cut = 0.05,
+  liq = { salesPerDay = 20, refPrice = 100, elasticity = 1, decayPerDay = 0.02, newPerDay = 2 }, verdict = { minRoi = 5 } })
+eq(sgR.noGood and sgR.profit > 0, true, "прибыль есть, но ROI ниже минимума")
+eq(sgR.reason:find("не проходит") ~= nil, true, "причина — условия, а не убыток")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

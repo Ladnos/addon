@@ -285,7 +285,7 @@ end
 -- Когда вы выкупили всё дешёвое и стоите первым, те же продавцы встанут на вашу цену или чуть ниже.
 -- Возвращает { sales =, added =, hours =, undercut =, match =, above =, depth =, decay = } (штук в день) или nil.
 function Calc.EstimateFlow(snaps)
-  local sold, added, seconds = 0, 0, 0
+  local sold, added, seconds, cancelled = 0, 0, 0, 0
   local under, matched, above, depthSum, drop = 0, 0, 0, 0, 0
   for i = 2, #(snaps or {}) do
     local a, b = snaps[i - 1], snaps[i]
@@ -301,9 +301,19 @@ function Calc.EstimateFlow(snaps)
       for p in pairs(b.levels) do prices[p] = true end
       local u, m, ab, dsum = 0, 0, 0, 0
       local minNew
+      -- Покупатели берут самое дешёвое. Если на какой-то цене лоты остались, всё, что пропало дороже неё,
+      -- не продано, а снято или истекло (перевыставления, лоты по 12/24/48 ч). Продажами считаем только
+      -- уменьшение на ценах не выше самой дешёвой уцелевшей.
+      local survivor
+      for p, q in pairs(a.levels) do
+        if (b.levels[p] or 0) > 0 and (not survivor or p < survivor) then survivor = p end
+      end
+      local soldPair, cancelPair = 0, 0
       for p in pairs(prices) do
         local diff = (b.levels[p] or 0) - (a.levels[p] or 0)
-        if diff < 0 then down = down - diff
+        if diff < 0 then
+          down = down - diff
+          if not survivor or p <= survivor then soldPair = soldPair - diff else cancelPair = cancelPair - diff end
         elseif diff > 0 then
           up = up + diff
           if not floorA or p == floorA then m = m + diff
@@ -320,14 +330,15 @@ function Calc.EstimateFlow(snaps)
         if minNew and floorA then drop = drop + math.log(floorA / minNew) end
         -- ваши проданные штуки — тоже продажи рынка; ваши новые лоты — не конкуренты
         local ownDown = math.max(0, (a.own or 0) - (b.own or 0))
-        sold, added, seconds = sold + down + ownDown, added + up, seconds + dt
+        sold, added, seconds = sold + soldPair + ownDown, added + up, seconds + dt
+        cancelled = cancelled + cancelPair
       end
     end
   end
   if seconds <= 0 then return nil end
   local days = seconds / 86400
   return {
-    sales = sold / days, added = added / days, hours = seconds / 3600,
+    sales = sold / days, added = added / days, hours = seconds / 3600, cancelled = cancelled / days,
     undercut = under / days, match = matched / days, above = above / days,
     depth = under > 0 and depthSum / under or 0,
     decay = drop / days,  -- скорость сползания самой низкой цены из-за подрезки, доля в день
@@ -702,7 +713,10 @@ function Calc.SuggestPrice(levels, o)
   if not best then
     if not fallback then return nil end
     local f = fallback
-    if o.forecast then
+    if f.profit > 0 and f.verdict.reasons[1] then
+      f.reason = "прибыль есть, но ни одна цена не проходит ваши условия (" .. f.verdict.reasons[1] ..
+        "). Показана самая прибыльная. Условия — в «Настройках»: мин. ROI, лимит трат, горизонт"
+    elseif o.forecast then
       f.reason = "выгодной цены нет: при любой цене она сползёт раньше, чем товар продастся. Показана наименее убыточная"
     elseif f.liq and f.liq.fails then
       f.reason = string.format("выгодной цены нет: подрезающих и встающих рядом (%.1f/день) не меньше, чем продаётся по любой цене (%.1f/день). " ..
