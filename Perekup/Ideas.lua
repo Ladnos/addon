@@ -133,6 +133,7 @@ step = function()
         for _, it in ipairs(Ideas.list) do
           if it.itemID == id then it.checked = { verdict = "no", profit = 0, time = time(), reason = "на аукционе нет лотов" } end
         end
+        if ns.Watch and ns.Watch.Get(id) then ns.Watch.Get(id).last = { t = time(), min = nil, ownQty = lots.ownQty or 0 } end
       end
     end
     check.done = check.done + 1
@@ -141,12 +142,20 @@ step = function()
   end)
 end
 
-function Ideas.CheckAll()
+-- ids — свой список товаров (например, только наблюдение); по умолчанию идеи и список наблюдения.
+function Ideas.CheckAll(ids)
   if check.running then stopCheck("проверка остановлена."); return end
-  if not Data.IsAuctionOpen() then say("откройте аукцион, чтобы проверить идеи сканом."); return end
-  if #Ideas.list == 0 then say("список идей пуст: сначала «Найти идеи»."); return end
+  if not Data.IsAuctionOpen() then say("откройте аукцион, чтобы проверить товары сканом."); return end
   check.queue = {}
-  for _, it in ipairs(Ideas.list) do check.queue[#check.queue + 1] = it.itemID end
+  local seen = {}
+  local function push(id) if id and not seen[id] then seen[id] = true; check.queue[#check.queue + 1] = id end end
+  if type(ids) == "table" then
+    for _, id in ipairs(ids) do push(id) end
+  else
+    for _, it in ipairs(Ideas.list) do push(it.itemID) end
+    if ns.Watch then for _, id in ipairs(ns.Watch.IDs()) do push(id) end end
+  end
+  if #check.queue == 0 then say("проверять нечего: список идей и наблюдения пуст."); check.queue = nil; return end
   check.running, check.done, check.total, check.nextRun = true, 0, #check.queue, nil
   if ns.UI then ns.UI.Refresh() end
   step()

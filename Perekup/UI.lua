@@ -126,6 +126,7 @@ local function rowButton(i)
     local hl = b:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
     hl:SetColorTexture(1, 1, 1, 0.12)
+    if b.RegisterForClicks then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
     frame.rowPool[i] = b
   end
   b:Show()
@@ -409,6 +410,39 @@ local function ideaLines()
   return lines
 end
 
+local WATCH_X = { 0, 200, 290, 380, 470, 550 }
+
+local function watchLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  add("|cffaaaaaaВаши товары с целевой ценой. Аддон сообщит в чат, на экран и звуком, если на аукционе появится дешевле цели, " ..
+    "если подрежут ваши лоты или товар из «Идей» резко подешевеет. Товары проверяются при каждом скане, кнопкой «Проверить список» " ..
+    "и вместе с «Проверить все» в «Идеях» (в том числе каждые 15 мин). Добавить: откройте товар, впишите цель внизу и нажмите " ..
+    "«Добавить текущий». Клик по строке — открыть товар, правый клик — убрать.|r")
+  local items = ns.Watch.Items()
+  if #items == 0 then add("Список пуст."); return lines end
+  add({ color = "|cffffd100", x = WATCH_X, cols = { "Товар", "Цель", "Мин. сейчас", "Ваши лоты", "Проверено", "" } })
+  for _, w in ipairs(items) do
+    local l = w.last
+    local hit = l and l.min and w.target and l.min < w.target
+    local cut = l and l.min and l.ownMin and (l.ownQty or 0) > 0 and l.min < l.ownMin
+    local color = hit and "|cff33ff33" or (cut and "|cffffaa00" or "|cffffffff")
+    add({ color = color, x = WATCH_X, cols = {
+      w.name, w.target and M(w.target) or "—", (l and l.min) and M(l.min) or "—",
+      (l and (l.ownQty or 0) > 0) and string.format("%d по %s", l.ownQty, M(l.ownMin or 0)) or "—",
+      l and date("%H:%M", l.t) or "—", hit and "дешевле цели" or (cut and "подрезали" or ""),
+    },
+      tooltip = "Клик — открыть в «Подробно». Правый клик — убрать из наблюдения.",
+      onClick = function(_, button)
+        if button == "RightButton" then ns.Watch.Remove(w.itemID); return end
+        activeTab = "details"
+        UI.SetItem(tostring(w.itemID))
+      end,
+    })
+  end
+  return lines
+end
+
 local LEDGER_X = { 0, 170, 236, 316, 382, 462, 546 }
 
 local function ledgerLines()
@@ -526,16 +560,20 @@ function UI.Refresh()
     UI.Render(r.status == "ok" and variantLines(r) or { "Здесь появятся варианты цены после скана." })
   elseif activeTab == "ideas" then
     UI.Render(ideaLines())
+  elseif activeTab == "watch" then
+    UI.Render(watchLines())
   elseif activeTab == "ledger" then
     UI.Render(ledgerLines())
   end
+  frame.watchBar:SetShown(activeTab == "watch")
+  frame.watchSound:SetChecked(PerekupDB.alertSound ~= false)
   frame.ideasBtn:SetShown(activeTab == "ideas")
   frame.checkAllBtn:SetShown(activeTab == "ideas")
   frame.recheck:SetShown(activeTab == "ideas")
   frame.recheck:SetChecked(PerekupDB.ideasRecheck == true)
   frame.checkAllBtn:SetText(ns.Ideas.check.running and "Стоп" or "Проверить все")
   frame.ledgerBar:SetShown(activeTab == "ledger")
-  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas")
+  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas" and activeTab ~= "watch")
   if activeTab == "ledger" then
     for _, b in ipairs(frame.periodBtns) do
       if b.days == ledgerDays then b:LockHighlight() else b:UnlockHighlight() end
@@ -745,11 +783,12 @@ local function Build()
 
   -- вкладки
   f.tabs = {}
-  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты цены" }, { "ideas", "Идеи" },
-    { "ledger", "Доход" }, { "settings", "Настройки" } }
+  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты" }, { "ideas", "Идеи" },
+    { "watch", "Наблюдение" }, { "ledger", "Доход" }, { "settings", "Настройки" } }
+  local tabW = math.floor((652 - (#tabDefs - 1) * 4) / #tabDefs)
   for i, t in ipairs(tabDefs) do
-    local b = Button(f, t[2], 120, function() activeTab = t[1]; UI.Refresh() end)
-    b:SetPoint("TOPLEFT", 14 + (i - 1) * 124, -220)
+    local b = Button(f, t[2], tabW, function() activeTab = t[1]; UI.Refresh() end)
+    b:SetPoint("TOPLEFT", 14 + (i - 1) * (tabW + 4), -220)
     f.tabs[t[1]] = b
   end
 
@@ -777,6 +816,39 @@ local function Build()
   f.recheck:SetScript("OnClick", function(self) db().ideasRecheck = self:GetChecked() and true or false end)
   Tooltip(f.recheck, "Пока открыт аукцион, повторять проверку всех идей каждые 15 минут. " ..
     "По нескольким сканам аддон видит, сколько реально продаётся и как быстро подрезают, и прогноз становится точным.")
+  -- панель вкладки «Наблюдение»: цель для текущего товара, добавить/убрать, проверить
+  f.watchBar = CreateFrame("Frame", nil, f)
+  f.watchBar:SetSize(652, 22)
+  f.watchBar:SetPoint("BOTTOMLEFT", 14, 6)
+  local wl = f.watchBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  wl:SetPoint("LEFT", 0, 0)
+  wl:SetText("Цель:")
+  f.watchTarget = Input(f.watchBar, 0, 0, 90, "Сообщить, если на аукционе появится дешевле этой цены. Пусто — 80% обычной цены.", function() end)
+  f.watchTarget:ClearAllPoints()
+  f.watchTarget:SetPoint("LEFT", wl, "RIGHT", 8, 0)
+  f.watchAdd = Button(f.watchBar, "Добавить текущий", 130, function()
+    if not state.itemID then UI.Status("Сначала выберите товар"); return end
+    local t = Calc.ParseMoney(f.watchTarget:GetText() or "")
+    if not t then
+      local r = Model.Compute()
+      t = r.refPrice and math.floor(r.refPrice * 0.8) or nil
+    end
+    ns.Watch.Add(state.itemID, t)
+  end)
+  f.watchAdd:SetPoint("LEFT", f.watchTarget, "RIGHT", 8, 0)
+  f.watchDel = Button(f.watchBar, "Убрать текущий", 120, function() ns.Watch.Remove(state.itemID) end)
+  f.watchDel:SetPoint("LEFT", f.watchAdd, "RIGHT", 4, 0)
+  f.watchCheck = Button(f.watchBar, "Проверить список", 130, function() ns.Watch.CheckList() end)
+  f.watchCheck:SetPoint("LEFT", f.watchDel, "RIGHT", 4, 0)
+  f.watchSound = CreateFrame("CheckButton", nil, f.watchBar, "UICheckButtonTemplate")
+  f.watchSound:SetSize(22, 22)
+  f.watchSound:SetPoint("LEFT", f.watchCheck, "RIGHT", 6, 0)
+  local ws = f.watchSound:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  ws:SetPoint("LEFT", f.watchSound, "RIGHT", 0, 0)
+  ws:SetText("звук")
+  f.watchSound:SetScript("OnClick", function(self) db().alertSound = self:GetChecked() and true or false end)
+  Tooltip(f.watchSound, "Звук при уведомлении (подешевело ниже цели, подрезали ваши лоты, товар из идей резко подешевел).")
+
   -- панель вкладки «Доход»: период и отслеживание текущего товара
   f.ledgerBar = CreateFrame("Frame", nil, f)
   f.ledgerBar:SetSize(440, 22)

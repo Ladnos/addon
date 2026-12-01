@@ -72,8 +72,10 @@ G.AuctionHouseFrame = obj(); G.AuctionHouseFrame:Show()
 G.unpack = unpack
 
 local ns = {}
-for _, f in ipairs({ "Calc", "Data", "Model", "Ideas", "Ledger", "UI", "AHPanel", "Perekup" }) do
-  assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns)
+-- файлы в порядке из .toc
+for line in io.lines("Perekup/Perekup.toc") do
+  local f = line:match("^([%w_]+)%.lua%s*$")
+  if f then assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns) end
 end
 for _, f in ipairs(handlers.ADDON_LOADED) do f.scripts.OnEvent(f, "ADDON_LOADED", "Perekup") end
 for _, f in ipairs(handlers.PLAYER_LOGIN) do f.scripts.OnEvent(f, "PLAYER_LOGIN") end
@@ -156,6 +158,17 @@ assert(not ns.Ideas.check.running, "проверка не завершилась
 assert(ns.Ideas.list[1].checked ~= nil, "строка идеи не получила вердикт скана")
 assert(ns.Model.state.itemID == 2589, "проверка сбила товар в окне")
 assert(#ns.Data.Snapshots(4306) > 0, "скан проверки не записан в историю")
+-- наблюдение: цель выше рынка — уведомление; вкладка рисуется; правый клик убирает
+ns.Watch.Add(4306, 10 ^ 9)
+ns.Watch.CheckList()
+assert(ns.Watch.lastAlert and ns.Watch.lastAlert.kind == "target", "нет уведомления о цене ниже цели")
+assert(ns.Watch.Get(4306).last and ns.Watch.Get(4306).last.min, "наблюдение не запомнило цену")
+ns.UI.ShowTab("watch")
+local wrow
+for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then wrow = l end end
+assert(wrow, "строка наблюдения не кликается")
+wrow.onClick(nil, "RightButton")
+assert(ns.Watch.Get(4306) == nil, "правый клик не убрал из наблюдения")
 ns.UI.ShowTab("ideas")
 -- свои лоты видны в расчёте
 local ownSeen = false

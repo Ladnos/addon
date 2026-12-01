@@ -258,6 +258,8 @@ local MAX_SNAPS = 60
 -- Сохранить снимок рынка: { [цена] = штук }.
 function Data.RecordScan(itemID, lots)
   if not (PerekupDB and itemID and lots) then return end
+  -- уведомления (наблюдение, подрезка, резкое падение) — по каждому скану
+  if ns.Watch then pcall(ns.Watch.Check, itemID, lots) end
   PerekupDB.snaps = PerekupDB.snaps or {}
   local key = tostring(itemID)
   local list = PerekupDB.snaps[key] or {}
