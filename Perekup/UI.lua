@@ -447,6 +447,34 @@ local function watchLines()
   return lines
 end
 
+local CRAFT_X = { 0, 220, 300, 380, 460, 520, 580 }
+
+local function craftLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  local C = ns.Craft
+  add("|cffaaaaaaВыгода крафта: себестоимость — цены реагентов в Auctionator (покупаемых у торговца — цена торговца, если известна), " ..
+    "продажа — цена результата минус комиссия. Откройте окно профессии — рецепты прочитаются и запомнятся. Цены обновляются " ..
+    "после скана Auctionator или кнопкой «Пересчитать». Клик по строке — открыть результат в «Подробно».|r")
+  if #C.list == 0 then add("Рецептов пока нет: откройте окно профессии."); return lines end
+  add({ color = "|cffffd100", x = CRAFT_X, cols = { "Рецепт", "Себест.", "Продажа", "Прибыль", "Маржа", "Прод./д", "" } })
+  for i, c in ipairs(C.list) do
+    if i > 60 then add(string.format("|cffaaaaaa... ещё %d рецептов|r", #C.list - 60)); break end
+    local partial = #c.missing > 0
+    local color = partial and "|cffaaaaaa" or (c.profit > 0 and "|cff33ff33" or "|cffff6666")
+    add({ color = color, x = CRAFT_X, cols = {
+      (c.name or ("item:" .. c.output)) .. ((c.qty or 1) ~= 1 and string.format(" x%g", c.qty) or ""),
+      M(c.cost) .. (partial and "+?" or ""), M(c.sale), M(c.profit),
+      c.margin and pct(c.margin) or "—", c.salesPerDay and string.format("%.1f", c.salesPerDay) or "—", partial and "нет цен" or "",
+    },
+      tooltip = partial and string.format("Нет цены для %d реагентов — себестоимость неполная (покупаются у торговца или нет в базе Auctionator).", #c.missing)
+        or string.format("Цена результата %s за шт. Клик — открыть в «Подробно».", M(c.outPrice)),
+      onClick = function() activeTab = "details"; UI.SetItem(tostring(c.output)) end,
+    })
+  end
+  return lines
+end
+
 local LEDGER_X = { 0, 170, 236, 316, 382, 462, 546 }
 
 local function ledgerLines()
@@ -570,6 +598,8 @@ function UI.Refresh()
     UI.Render(ideaLines())
   elseif activeTab == "watch" then
     UI.Render(watchLines())
+  elseif activeTab == "craft" then
+    UI.Render(craftLines())
   elseif activeTab == "ledger" then
     UI.Render(ledgerLines())
   end
@@ -589,7 +619,8 @@ function UI.Refresh()
   frame.recheck:SetChecked(PerekupDB.ideasRecheck == true)
   frame.checkAllBtn:SetText(ns.Ideas.check.running and "Стоп" or "Проверить все")
   frame.ledgerBar:SetShown(activeTab == "ledger")
-  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas" and activeTab ~= "watch")
+  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas" and activeTab ~= "watch" and activeTab ~= "craft")
+  frame.craftBtn:SetShown(activeTab == "craft")
   if activeTab == "ledger" then
     for _, b in ipairs(frame.periodBtns) do
       if b.days == ledgerDays then b:LockHighlight() else b:UnlockHighlight() end
@@ -806,7 +837,7 @@ local function Build()
   -- вкладки
   f.tabs = {}
   local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты" }, { "ideas", "Идеи" },
-    { "watch", "Наблюдение" }, { "ledger", "Доход" }, { "settings", "Настройки" } }
+    { "watch", "Наблюдение" }, { "craft", "Крафт" }, { "ledger", "Доход" }, { "settings", "Настройки" } }
   local tabW = math.floor((652 - (#tabDefs - 1) * 4) / #tabDefs)
   for i, t in ipairs(tabDefs) do
     local b = Button(f, t[2], tabW, function() activeTab = t[1]; UI.Refresh() end)
@@ -838,6 +869,9 @@ local function Build()
   f.recheck:SetScript("OnClick", function(self) db().ideasRecheck = self:GetChecked() and true or false end)
   Tooltip(f.recheck, "Пока открыт аукцион, повторять проверку всех идей каждые 15 минут. " ..
     "По нескольким сканам аддон видит, сколько реально продаётся и как быстро подрезают, и прогноз становится точным.")
+  f.craftBtn = Button(f, "Пересчитать", 120, function() ns.Craft.Update() end)
+  f.craftBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+
   -- панель вкладки «Наблюдение»: цель для текущего товара, добавить/убрать, проверить
   f.watchBar = CreateFrame("Frame", nil, f)
   f.watchBar:SetSize(652, 22)

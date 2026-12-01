@@ -16,6 +16,7 @@ Watch.lua
 Ledger.lua
 Buy.lua
 Post.lua
+Craft.lua
 UI.lua
 AHPanel.lua
 Perekup.lua

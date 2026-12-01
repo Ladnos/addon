@@ -245,4 +245,18 @@ assert(ns.Post.CancelText() ~= nil, "нет кнопки снять лот")
 ns.Post.CancelClick()
 assert(cancelled == 77, "лот не снят")
 ns.UI.ShowTab("details")
+-- крафт: рецепты читаются из окна профессии, считается выгода, вкладка рисуется
+G.C_TradeSkillUI = {
+  GetAllRecipeIDs = function() return { 100 } end,
+  GetRecipeInfo = function() return { learned = true, name = "Рецепт" } end,
+  GetRecipeSchematic = function() return { outputItemID = 4306, quantityMin = 1, quantityMax = 1, name = "Рецепт",
+    reagentSlotSchematics = { { reagentType = 1, quantityRequired = 2, reagents = { { itemID = 2589 } } } } } end,
+}
+G.Auctionator.API.v1.GetAuctionPriceByItemID = function() return 1000 end
+assert(ns.Craft.ReadRecipes() == 1, "рецепт не прочитан")
+assert(#ns.Craft.list == 1 and ns.Craft.list[1].cost == 2000, "себестоимость крафта неверна")
+ns.UI.ShowTab("craft")
+local crow
+for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then crow = l end end
+assert(crow, "строка крафта не кликается")
 print("SMOKE OK")

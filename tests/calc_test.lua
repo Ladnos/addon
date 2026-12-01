@@ -400,5 +400,17 @@ local sgR = Calc.SuggestPrice(lvF, { forecast = true, cut = 0.05,
 eq(sgR.noGood and sgR.profit > 0, true, "прибыль есть, но ROI ниже минимума")
 eq(sgR.reason:find("не проходит") ~= nil, true, "причина — условия, а не убыток")
 
+
+-- крафт
+local prices = { [1] = 1000, [2] = 50, [3] = 20 }
+local cr = Calc.CraftProfit({ output = 1, qty = 1, reagents = { { itemID = 2, qty = 4 }, { itemID = 3, qty = 5 } } },
+  function(id) return prices[id] end, { cut = 0.05 })
+eq(cr.cost, 300, "себестоимость")
+eq(cr.sale, 950, "продажа минус комиссия")
+eq(cr.profit, 650, "прибыль крафта")
+local cr2 = Calc.CraftProfit({ output = 1, reagents = { { itemID = 9, qty = 1 } } }, function(id) return prices[id] end, {})
+eq(#cr2.missing, 1, "нет цены реагента — отмечено")
+eq(Calc.CraftProfit({ output = 9, reagents = {} }, function(id) return prices[id] end, {}), nil, "нет цены результата")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

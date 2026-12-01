@@ -824,6 +824,26 @@ function Calc.Idea(days, o)
   }
 end
 
+-- ---------- крафт ----------
+-- recipe: { output = itemID, qty = штук за крафт (среднее), reagents = { {itemID =, qty =}, ... } }
+-- price(itemID) -> цена за штуку или nil (нет данных). o: cut, deposit (за штуку результата).
+-- Возвращает { cost, sale, profit, margin, missing = {itemID...} } или nil, если нет цены результата.
+function Calc.CraftProfit(recipe, price, o)
+  o = o or {}
+  local outPrice = price(recipe.output)
+  if not outPrice or outPrice <= 0 then return nil end
+  local cost, missing = 0, {}
+  for _, rg in ipairs(recipe.reagents or {}) do
+    local p = price(rg.itemID)
+    if p and p > 0 then cost = cost + p * rg.qty else missing[#missing + 1] = rg.itemID end
+  end
+  local qty = recipe.qty or 1
+  local sale = floor(outPrice * qty * (1 - (o.cut or 0.05)) - (o.deposit or 0) * qty * (o.lostDepositShare or 0) + 0.5)
+  local profit = sale - cost
+  return { cost = cost, sale = sale, outPrice = outPrice, profit = profit, margin = cost > 0 and profit / cost or nil,
+    missing = missing, qty = qty }
+end
+
 -- Отсортировать идеи: сначала «стоит», потом «рискованно», внутри — по прибыли.
 function Calc.RankIdeas(ideas)
   local rank = { go = 4, check = 3, risky = 2, unknown = 1, no = 0 }
