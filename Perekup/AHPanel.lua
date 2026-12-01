@@ -10,7 +10,7 @@ local panel
 local function Build()
   if not AuctionHouseFrame then return nil end
   local p = CreateFrame("Frame", "PerekupAHPanel", AuctionHouseFrame, "BackdropTemplate")
-  p:SetSize(230, 236)
+  p:SetSize(230, 262)
   p:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -24)
   if p.SetBackdrop then
     p:SetBackdrop({
@@ -59,6 +59,12 @@ local function Build()
   open:SetPoint("BOTTOMLEFT", 12, 10)
   open:SetText("Подробно")
   open:SetScript("OnClick", function() ns.UI.ShowTab("details") end)
+  -- покупка по плану: один клик — один шаг (запрос цены / подтверждение / лот)
+  p.buy = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+  p.buy:SetSize(206, 22)
+  p.buy:SetPoint("BOTTOMLEFT", open, "TOPLEFT", 0, 4)
+  p.buy:SetText("Выкупить по плану")
+  p.buy:SetScript("OnClick", function() if ns.Buy then ns.Buy.Click() end; AHPanel.Refresh() end)
   return p
 end
 
@@ -77,6 +83,7 @@ function AHPanel.Refresh()
     panel.verdict:SetTextColor(1, 0.82, 0)
     panel.price:SetText("")
     panel.reason:SetText(r.status == "empty" and "На аукционе нет чужих лотов." or "Кликните товар в списке аукциона — вердикт появится здесь.")
+    panel.buy:SetEnabled(false)
     return
   end
   local code = r.v and r.v.code or "no"
@@ -98,6 +105,10 @@ function AHPanel.Refresh()
     panel.price:SetText("")
   end
   panel.reason:SetText(Model.ShortReason(r))
+  if ns.Buy then
+    panel.buy:SetText(ns.Buy.ButtonText(r))
+    panel.buy:SetEnabled(r.status == "ok" and ns.Buy.stage ~= "waiting" and ns.Buy.stage ~= "buying")
+  end
 end
 
 local events = CreateFrame("Frame")

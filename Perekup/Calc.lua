@@ -824,6 +824,63 @@ function Calc.Idea(days, o)
   }
 end
 
+-- ---------- крафт ----------
+-- recipe: { output = itemID, qty = штук за крафт (среднее), reagents = { {itemID =, qty =}, ... } }
+-- price(itemID) -> цена за штуку или nil (нет данных). o: cut, deposit (за штуку результата).
+-- Возвращает { cost, sale, profit, margin, missing = {itemID...} } или nil, если нет цены результата.
+function Calc.CraftProfit(recipe, price, o)
+  o = o or {}
+  local outPrice = price(recipe.output)
+  if not outPrice or outPrice <= 0 then return nil end
+  local cost, missing = 0, {}
+  for _, rg in ipairs(recipe.reagents or {}) do
+    local p = price(rg.itemID)
+    if p and p > 0 then cost = cost + p * rg.qty else missing[#missing + 1] = rg.itemID end
+  end
+  local qty = recipe.qty or 1
+  local sale = floor(outPrice * qty * (1 - (o.cut or 0.05)) - (o.deposit or 0) * qty * (o.lostDepositShare or 0) + 0.5)
+  local profit = sale - cost
+  return { cost = cost, sale = sale, outPrice = outPrice, profit = profit, margin = cost > 0 and profit / cost or nil,
+    missing = missing, qty = qty }
+end
+
+-- ---------- точность прогноза ----------
+-- f: прогноз в момент выкупа { t, qty, predUnitNet (чистыми за штуку), predPerDay (своих продаж в день), predProfit }
+-- entries: записи «Дохода» по этому товару. Считаем продажи после f.t.
+-- Возвращает { sold, income, days, unitNet, perDay, priceRatio, speedRatio, done } или nil, если продаж мало.
+function Calc.ForecastAccuracy(f, entries, now)
+  local sold, income, last = 0, 0, nil
+  for _, e in ipairs(entries or {}) do
+    if e.kind == "sale" and e.t >= f.t then
+      sold, income = sold + (e.qty or 0), income + (e.amount or 0)
+      if not last or e.t > last then last = e.t end
+    end
+  end
+  if sold <= 0 then return nil end
+  local done = sold >= 0.9 * (f.qty or sold)
+  -- пока продаём, считаем до сейчас; продали — до последней продажи
+  local endT = done and last or (now or last)
+  local days = math.max((endT - f.t) / 86400, 1 / 24)
+  local r = { sold = sold, income = income, days = days, done = done }
+  r.unitNet = income / sold
+  r.perDay = sold / days
+  if f.predUnitNet and f.predUnitNet > 0 then r.priceRatio = r.unitNet / f.predUnitNet end
+  if f.predPerDay and f.predPerDay > 0 then r.speedRatio = r.perDay / f.predPerDay end
+  -- мало данных: меньше 5 штук или меньше 20% партии
+  r.enough = sold >= math.max(5, 0.2 * (f.qty or 0))
+  return r
+end
+
+-- Поправка по нескольким сделкам: медиана отношений «факт / прогноз», в пределах [0.25, 2].
+-- Возвращает поправку и число сделок, или nil, если сделок меньше minN.
+function Calc.Calibration(ratios, minN)
+  local vals = {}
+  for _, x in ipairs(ratios or {}) do if type(x) == "number" and x > 0 then vals[#vals + 1] = x end end
+  if #vals < (minN or 3) then return nil, #vals end
+  local m = Calc.Median(vals)
+  return math.max(0.25, math.min(2, m)), #vals
+end
+
 -- Отсортировать идеи: сначала «стоит», потом «рискованно», внутри — по прибыли.
 function Calc.RankIdeas(ideas)
   local rank = { go = 4, check = 3, risky = 2, unknown = 1, no = 0 }

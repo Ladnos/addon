@@ -72,8 +72,10 @@ G.AuctionHouseFrame = obj(); G.AuctionHouseFrame:Show()
 G.unpack = unpack
 
 local ns = {}
-for _, f in ipairs({ "Calc", "Data", "Model", "Ideas", "Ledger", "UI", "AHPanel", "Perekup" }) do
-  assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns)
+-- файлы в порядке из .toc
+for line in io.lines("Perekup/Perekup.toc") do
+  local f = line:match("^([%w_]+)%.lua%s*$")
+  if f then assert(loadfile("Perekup/" .. f .. ".lua"))("Perekup", ns) end
 end
 for _, f in ipairs(handlers.ADDON_LOADED) do f.scripts.OnEvent(f, "ADDON_LOADED", "Perekup") end
 for _, f in ipairs(handlers.PLAYER_LOGIN) do f.scripts.OnEvent(f, "PLAYER_LOGIN") end
@@ -148,6 +150,26 @@ local found = false
 for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then found = true; l.onClick() end end
 assert(found, "строки идей не кликаются")
 assert(ns.Model.state.itemID == 4306, "клик по идее не выбрал товар")
+-- «Проверить все»: каждый товар сканируется, строка получает вердикт «(скан)», товар в окне не меняется
+ns.Model.SetItem(2589, LINK)
+ns.Ideas.list[1].checked = nil
+ns.Ideas.CheckAll()
+assert(not ns.Ideas.check.running, "проверка не завершилась")
+assert(ns.Ideas.list[1].checked ~= nil, "строка идеи не получила вердикт скана")
+assert(ns.Model.state.itemID == 2589, "проверка сбила товар в окне")
+assert(#ns.Data.Snapshots(4306) > 0, "скан проверки не записан в историю")
+-- наблюдение: цель выше рынка — уведомление; вкладка рисуется; правый клик убирает
+ns.Watch.Add(4306, 10 ^ 9)
+ns.Watch.CheckList()
+assert(ns.Watch.lastAlert and ns.Watch.lastAlert.kind == "target", "нет уведомления о цене ниже цели")
+assert(ns.Watch.Get(4306).last and ns.Watch.Get(4306).last.min, "наблюдение не запомнило цену")
+ns.UI.ShowTab("watch")
+local wrow
+for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then wrow = l end end
+assert(wrow, "строка наблюдения не кликается")
+wrow.onClick(nil, "RightButton")
+assert(ns.Watch.Get(4306) == nil, "правый клик не убрал из наблюдения")
+ns.UI.ShowTab("ideas")
 -- свои лоты видны в расчёте
 local ownSeen = false
 results[3].numOwnerItems = 5
@@ -159,11 +181,14 @@ assert(ns.Model.state.ownQty == 5 and ownSeen, "свои лоты не учте�
 -- учёт дохода: покупка открытого товара, депозит, продажа с почты
 local function fire(e, ...) for _, f in ipairs(handlers[e]) do f.scripts.OnEvent(f, e, ...) end end
 ns.Model.SetItem(2589, LINK)
+PerekupDB.salesPerDay = 10   -- чтобы был прогноз, который запомнится при выкупе
 G.C_AuctionHouse.StartCommoditiesPurchase(2589, 40)
 fire("COMMODITY_PRICE_UPDATED", 500, 20000)
 G.C_AuctionHouse.ConfirmCommoditiesPurchase(2589, 40)
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 assert(ns.Ledger.IsTracked(2589), "товар не стал отслеживаемым")
+PerekupDB.salesPerDay = nil
+assert(PerekupDB.forecasts and #PerekupDB.forecasts[2589] == 1, "прогноз при выкупе не запомнен")
 G.C_Item.GetItemID = function() return 2589 end
 G.C_AuctionHouse.PostCommodity({}, 2, 40, 900)
 G.GetInboxNumItems = function() return 2 end
@@ -174,6 +199,72 @@ local sum = ns.Ledger.Summary()
 assert(sum.total.spent == 20000 and sum.total.bought == 40, "покупка не записана")
 assert(sum.total.deposits == 120, "депозит не записан")
 assert(sum.total.sold == 20 and sum.total.income == 2 * (9000 - 450 + 60), "продажи записаны неверно: " .. sum.total.sold)
+local acc = ns.Ledger.Accuracy()
+assert(#acc == 1 and acc[1].a.sold == 20, "точность прогноза не посчитана")
 ns.UI.ShowTab("ledger")
 for _, l in ipairs(captured) do if type(l) == "string" then print(l) else print(table.concat(l.cols, " | ")) end end
+local accSeen = false
+for _, l in ipairs(captured) do if type(l) == "string" and l:find("Точность прогноза") then accSeen = true end end
+assert(accSeen, "нет раздела точности прогноза")
+-- выкуп по плану: клик — запрос цены, проверка, клик — подтверждение; дороже плана — отмена
+ns.Model.SetItem(2589, LINK)
+for _, f in ipairs(handlers.COMMODITY_SEARCH_RESULTS_UPDATED) do f.scripts.OnEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", 2589) end
+local plan = ns.Buy.Plan()
+assert(plan and plan.qty > 0, "план выкупа не построен")
+local started
+G.C_AuctionHouse.StartCommoditiesPurchase = function(id, q) started = q end
+local confirmed
+G.C_AuctionHouse.ConfirmCommoditiesPurchase = function(id, q) confirmed = q end
+G.C_AuctionHouse.CancelCommoditiesPurchase = function() end
+ns.Buy.Click()
+assert(started == plan.qty and ns.Buy.stage == "waiting", "запрос цены не отправлен")
+fire("COMMODITY_PRICE_UPDATED", 1, plan.cost * 2)
+assert(ns.Buy.stage == "idle", "дорогая покупка не отменена")
+ns.Buy.Click()
+fire("COMMODITY_PRICE_UPDATED", 1, plan.cost)
+assert(ns.Buy.stage == "confirm" and ns.Buy.ButtonText():find("Подтвердить"), "нет шага подтверждения")
+ns.Buy.Click()
+assert(confirmed == plan.qty, "покупка не подтверждена")
+fire("COMMODITY_PURCHASE_SUCCEEDED")
+assert(ns.Buy.stage == "idle", "после покупки не сброшено")
+-- выставление: все штуки из сумок по рекомендованной цене; подрезали — на 1м ниже и снять свой лот
+G.C_Container = {
+  GetContainerNumSlots = function(bag) return bag == 0 and 2 or 0 end,
+  GetContainerItemInfo = function(bag, slot) return { itemID = 2589, stackCount = slot == 1 and 20 or 15 } end,
+}
+G.ItemLocation = { CreateFromBagAndSlot = function(_, b, s) return { bag = b, slot = s } end }
+local posted
+G.C_AuctionHouse.PostCommodity = function(loc, d, q, price) posted = { q = q, price = price } end
+local _, inBags = ns.Post.BagStacks(2589)
+assert(inBags == 35, "сумки не прочитаны")
+ns.Model.state.ownQty, ns.Model.state.ownMin = 0, nil
+ns.Post.Click()
+assert(posted and posted.q == 35 and posted.price == ns.Model.Compute().sell, "выставлено не по рекомендованной цене")
+-- свои лоты по 700 дороже чужих по 500 — подрезали
+ns.Model.state.ownQty, ns.Model.state.ownMin = 5, 700
+local pr, under = ns.Post.Price()
+assert(under and pr == 499, "цена перевыставления неверна: " .. tostring(pr))
+G.C_AuctionHouse.GetNumOwnedAuctions = function() return 1 end
+G.C_AuctionHouse.GetOwnedAuctionInfo = function() return { auctionID = 77, itemKey = { itemID = 2589 }, buyoutAmount = 700, quantity = 5, status = 0 } end
+local cancelled
+G.C_AuctionHouse.CancelAuction = function(id) cancelled = id end
+fire("OWNED_AUCTIONS_UPDATED")
+assert(ns.Post.CancelText() ~= nil, "нет кнопки снять лот")
+ns.Post.CancelClick()
+assert(cancelled == 77, "лот не снят")
+ns.UI.ShowTab("details")
+-- крафт: рецепты читаются из окна профессии, считается выгода, вкладка рисуется
+G.C_TradeSkillUI = {
+  GetAllRecipeIDs = function() return { 100 } end,
+  GetRecipeInfo = function() return { learned = true, name = "Рецепт" } end,
+  GetRecipeSchematic = function() return { outputItemID = 4306, quantityMin = 1, quantityMax = 1, name = "Рецепт",
+    reagentSlotSchematics = { { reagentType = 1, quantityRequired = 2, reagents = { { itemID = 2589 } } } } } end,
+}
+G.Auctionator.API.v1.GetAuctionPriceByItemID = function() return 1000 end
+assert(ns.Craft.ReadRecipes() == 1, "рецепт не прочитан")
+assert(#ns.Craft.list == 1 and ns.Craft.list[1].cost == 2000, "себестоимость крафта неверна")
+ns.UI.ShowTab("craft")
+local crow
+for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then crow = l end end
+assert(crow, "строка крафта не кликается")
 print("SMOKE OK")

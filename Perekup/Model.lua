@@ -24,6 +24,22 @@ function Model.SetLots(itemID, lots, source)
   Data.RecordScan(itemID, lots)
 end
 
+-- Посчитать другой товар по свежему скану, не сбивая товар, открытый в окне (для «Проверить все»).
+function Model.ComputeFor(itemID, lots)
+  local saved = {}
+  for k, v in pairs(state) do saved[k] = v end
+  for k in pairs(state) do state[k] = nil end
+  state.itemID, state.ownQty = itemID, 0
+  state.lots, state.lotsSource, state.scanTime = lots, "scan", time()
+  state.ownQty, state.ownMin = lots.ownQty or 0, lots.ownMin
+  Data.RecordScan(itemID, lots)
+  local ok, r = pcall(Model.Compute)
+  for k in pairs(state) do state[k] = nil end
+  for k, v in pairs(saved) do state[k] = v end
+  if ok then return r end
+  return nil, r
+end
+
 -- Срок выставления 12/24/48 ч -> индекс API и дни.
 function Model.Duration()
   local h = PerekupDB.durationHours or 48
@@ -85,6 +101,11 @@ function Model.Compute()
   local estV, estW, srcV, srcW, flow = Data.SalesEstimate(state.itemID, state.link)
   r.flow = flow
   r.V0 = db.salesPerDay or estV
+  -- поправка по вашим реальным сделкам: если продавалось медленнее/быстрее прогноза
+  if not db.salesPerDay and r.V0 and db.calibrate ~= false and ns.Ledger and ns.Ledger.Calibration then
+    local cal = ns.Ledger.Calibration()
+    if cal.salesFactor then r.salesFactor, r.salesN = cal.salesFactor, cal.salesN; r.V0 = r.V0 * cal.salesFactor end
+  end
   r.W = db.inflowPerDay or estW
   r.inflowUnknown = r.W == nil
   r.W = r.W or 0

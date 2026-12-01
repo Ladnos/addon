@@ -118,12 +118,25 @@ end
 local scan = { itemID = nil, itemKey = nil, callback = nil, kind = nil }
 local auctionOpen = false
 
+function Data.IsScanning()
+  return scan.callback ~= nil
+end
+
+-- Готов ли сервер принять следующий запрос (лимит запросов аукциона).
+function Data.AuctionReady()
+  if C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady then
+    local ok, ready = pcall(C_AuctionHouse.IsThrottledMessageSystemReady)
+    if ok then return ready and true or false end
+  end
+  return true
+end
+
 function Data.IsAuctionOpen()
   return auctionOpen or (AuctionHouseFrame and AuctionHouseFrame:IsShown()) or false
 end
 
 local function finishCommodity(itemID)
-  local lots = { ownQty = 0 }
+  local lots = { ownQty = 0, kind = "commodity" }
   local n = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
@@ -142,7 +155,7 @@ local function finishCommodity(itemID)
 end
 
 local function finishItem(itemKey)
-  local lots = { ownQty = 0 }
+  local lots = { ownQty = 0, kind = "item" }
   local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
@@ -159,7 +172,7 @@ local function finishItem(itemKey)
         lots.ownQty = lots.ownQty + q
         lots.ownMin = math.min(lots.ownMin or unit, unit)
       else
-        lots[#lots + 1] = { price = unit, qty = q }
+        lots[#lots + 1] = { price = unit, qty = q, auctionID = r.auctionID, buyout = r.buyoutAmount }
       end
     end
   end
@@ -245,6 +258,8 @@ local MAX_SNAPS = 60
 -- Сохранить снимок рынка: { [цена] = штук }.
 function Data.RecordScan(itemID, lots)
   if not (PerekupDB and itemID and lots) then return end
+  -- уведомления (наблюдение, подрезка, резкое падение) — по каждому скану
+  if ns.Watch then pcall(ns.Watch.Check, itemID, lots) end
   PerekupDB.snaps = PerekupDB.snaps or {}
   local key = tostring(itemID)
   local list = PerekupDB.snaps[key] or {}

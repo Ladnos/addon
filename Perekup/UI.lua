@@ -126,6 +126,7 @@ local function rowButton(i)
     local hl = b:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
     hl:SetColorTexture(1, 1, 1, 0.12)
+    if b.RegisterForClicks then b:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
     frame.rowPool[i] = b
   end
   b:Show()
@@ -194,8 +195,9 @@ local function detailLines(r)
       M(r.levels[1].price), M(r.levels[#r.levels].price)))
   end
   if r.V0 then
-    add(string.format("Продаётся: %.1f шт/день по %s%s", r.V0, M(r.refPrice),
-      r.salesSource and (" (" .. r.salesSource .. ")") or ""))
+    add(string.format("Продаётся: %.1f шт/день по %s%s%s", r.V0, M(r.refPrice),
+      r.salesSource and (" (" .. r.salesSource .. ")") or "",
+      r.salesFactor and string.format(", с поправкой x%.2f по вашим %d сделкам", r.salesFactor, r.salesN) or ""))
     if r.inflowUnknown then
       add("|cffffaa00Новые лоты конкурентов: неизвестно.|r Кликните товар на аукционе ещё раз минут через 5-10 (лучше через несколько часов) или сделайте полный скан Auctionator на следующий день.")
     else
@@ -220,6 +222,10 @@ local function detailLines(r)
     (r.money and r.cap and r.cap > 0 and r.cap < r.money) and (" (лимит трат; у персонажа " .. M(r.money) .. ")")
     or (r.money and " (всё золото персонажа)" or "")))
   if r.avail then add(string.format("Обычно на аукционе висит ~%d шт (по истории Auctionator)", r.avail)) end
+  if r.ownQty > 0 and r.ownMin and r.levels[1] and r.levels[1].price < r.ownMin then
+    add(string.format("|cffff8800Вас подрезали:|r самая дешёвая чужая %s, ваши по %s. Кнопки внизу: «Снять мой лот» и «Перевыставить» по %s.",
+      M(r.levels[1].price), M(r.ownMin), M(math.max(1, r.levels[1].price - 1))))
+  end
   if r.ownQty > 0 then
     add(string.format("|cff66ccffВаши лоты на аукционе: %d шт%s.|r Их не выкупаем, они продаются вместе с выкупленными по выбранной цене. " ..
       "Их стоимость: %s за шт (%s).", r.ownQty, r.ownMin and (", от " .. M(r.ownMin)) or "", M(r.ownCost),
@@ -368,6 +374,14 @@ local function ideaLines()
     return lines
   end
   add(string.format("|cffaaaaaaОбновлено в %s, проверено %d товаров.|r", date("%H:%M", I.time), I.checked))
+  local ck = I.check
+  if ck.running then
+    add(string.format("|cff66ccffПроверяю сканом: %d из %d...|r", ck.done, ck.total))
+  elseif ck.nextRun then
+    add(string.format("|cffaaaaaaСледующая проверка сканом в %s.|r", date("%H:%M", ck.nextRun)))
+  else
+    add("|cffaaaaaaОткройте аукцион и нажмите «Проверить все»: каждый товар будет просканирован, строки получат точный вердикт.|r")
+  end
   add({ color = "|cffffd100", x = IDEA_X, cols = { "Товар", "Сейчас", "Обычно", "Прод./д", "Продавать", "Прибыль~", "Вердикт" } })
   for _, it in ipairs(I.list) do
     local name, link = ((C_Item and C_Item.GetItemInfo) or GetItemInfo)(it.itemID)
@@ -401,7 +415,69 @@ local function ideaLines()
   return lines
 end
 
+local WATCH_X = { 0, 200, 290, 380, 470, 550 }
+
+local function watchLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  add("|cffaaaaaaВаши товары с целевой ценой. Аддон сообщит в чат, на экран и звуком, если на аукционе появится дешевле цели, " ..
+    "если подрежут ваши лоты или товар из «Идей» резко подешевеет. Товары проверяются при каждом скане, кнопкой «Проверить список» " ..
+    "и вместе с «Проверить все» в «Идеях» (в том числе каждые 15 мин). Добавить: откройте товар, впишите цель внизу и нажмите " ..
+    "«Добавить текущий». Клик по строке — открыть товар, правый клик — убрать.|r")
+  local items = ns.Watch.Items()
+  if #items == 0 then add("Список пуст."); return lines end
+  add({ color = "|cffffd100", x = WATCH_X, cols = { "Товар", "Цель", "Мин. сейчас", "Ваши лоты", "Проверено", "" } })
+  for _, w in ipairs(items) do
+    local l = w.last
+    local hit = l and l.min and w.target and l.min < w.target
+    local cut = l and l.min and l.ownMin and (l.ownQty or 0) > 0 and l.min < l.ownMin
+    local color = hit and "|cff33ff33" or (cut and "|cffffaa00" or "|cffffffff")
+    add({ color = color, x = WATCH_X, cols = {
+      w.name, w.target and M(w.target) or "—", (l and l.min) and M(l.min) or "—",
+      (l and (l.ownQty or 0) > 0) and string.format("%d по %s", l.ownQty, M(l.ownMin or 0)) or "—",
+      l and date("%H:%M", l.t) or "—", hit and "дешевле цели" or (cut and "подрезали" or ""),
+    },
+      tooltip = "Клик — открыть в «Подробно». Правый клик — убрать из наблюдения.",
+      onClick = function(_, button)
+        if button == "RightButton" then ns.Watch.Remove(w.itemID); return end
+        activeTab = "details"
+        UI.SetItem(tostring(w.itemID))
+      end,
+    })
+  end
+  return lines
+end
+
+local CRAFT_X = { 0, 220, 300, 380, 460, 520, 580 }
+
+local function craftLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  local C = ns.Craft
+  add("|cffaaaaaaВыгода крафта: себестоимость — цены реагентов в Auctionator (покупаемых у торговца — цена торговца, если известна), " ..
+    "продажа — цена результата минус комиссия. Откройте окно профессии — рецепты прочитаются и запомнятся. Цены обновляются " ..
+    "после скана Auctionator или кнопкой «Пересчитать». Клик по строке — открыть результат в «Подробно».|r")
+  if #C.list == 0 then add("Рецептов пока нет: откройте окно профессии."); return lines end
+  add({ color = "|cffffd100", x = CRAFT_X, cols = { "Рецепт", "Себест.", "Продажа", "Прибыль", "Маржа", "Прод./д", "" } })
+  for i, c in ipairs(C.list) do
+    if i > 60 then add(string.format("|cffaaaaaa... ещё %d рецептов|r", #C.list - 60)); break end
+    local partial = #c.missing > 0
+    local color = partial and "|cffaaaaaa" or (c.profit > 0 and "|cff33ff33" or "|cffff6666")
+    add({ color = color, x = CRAFT_X, cols = {
+      (c.name or ("item:" .. c.output)) .. ((c.qty or 1) ~= 1 and string.format(" x%g", c.qty) or ""),
+      M(c.cost) .. (partial and "+?" or ""), M(c.sale), M(c.profit),
+      c.margin and pct(c.margin) or "—", c.salesPerDay and string.format("%.1f", c.salesPerDay) or "—", partial and "нет цен" or "",
+    },
+      tooltip = partial and string.format("Нет цены для %d реагентов — себестоимость неполная (покупаются у торговца или нет в базе Auctionator).", #c.missing)
+        or string.format("Цена результата %s за шт. Клик — открыть в «Подробно».", M(c.outPrice)),
+      onClick = function() activeTab = "details"; UI.SetItem(tostring(c.output)) end,
+    })
+  end
+  return lines
+end
+
 local LEDGER_X = { 0, 170, 236, 316, 382, 462, 546 }
+local ACC_X = { 0, 190, 280, 370, 470, 540 }
 
 local function ledgerLines()
   local lines = {}
@@ -430,6 +506,33 @@ local function ledgerLines()
           M(it.avgBuy), M(it.deposits), M(it.stockValue)),
         onClick = function() activeTab = "details"; UI.SetItem(tostring(it.itemID)) end,
       })
+    end
+  end
+  -- точность прогноза: сравнение с реальными продажами
+  local acc, cal = ns.Ledger.Accuracy()
+  if #acc > 0 then
+    add("")
+    add("|cffffd100Точность прогноза|r (прогноз в момент выкупа против продаж с почты):")
+    add({ color = "|cffffd100", x = ACC_X, cols = { "Товар", "Цена: прогноз", "факт", "Шт/день: прогноз", "факт", "Продано" } })
+    for i, x in ipairs(acc) do
+      if i > 15 then break end
+      local f, a = x.f, x.a
+      add({ color = a.enough and "|cffffffff" or "|cffaaaaaa", x = ACC_X, cols = {
+        x.name, M(f.predUnitNet or 0), M(math.floor(a.unitNet + 0.5)),
+        f.predPerDay and string.format("%.1f", f.predPerDay) or "—", string.format("%.1f", a.perDay),
+        string.format("%d из %d%s", a.sold, f.qty or 0, a.done and "" or "…"),
+      },
+        tooltip = string.format("Выкуп %s. Прогноз прибыли %s. Цена — чистыми за штуку (после комиссии).%s",
+          date("%d.%m %H:%M", f.t), M(f.predProfit or 0), a.enough and "" or " Пока мало продаж для поправки."),
+        onClick = function() activeTab = "details"; UI.SetItem(tostring(x.itemID)) end,
+      })
+    end
+    if cal.salesFactor then
+      add(string.format("Продажи по вашим %d сделкам идут в %.2f раза от прогноза — аддон %s оценку продаж на эту поправку%s.",
+        cal.salesN, cal.salesFactor, PerekupDB.calibrate ~= false and "умножает" or "мог бы умножать (выключено в «Настройках»)",
+        cal.priceFactor and string.format("; цена продажи — %.0f%% от прогноза", cal.priceFactor * 100) or ""))
+    else
+      add(string.format("|cffaaaaaaДля поправки нужно хотя бы 3 партии, где продано от 5 шт (сейчас %d).|r", cal.salesN or 0))
     end
   end
   add("")
@@ -488,6 +591,10 @@ function UI.Refresh()
     frame.reason:SetText(Model.ShortReason(r))
   end
   frame.suggestBtn:SetEnabled(state.manualSell ~= nil)
+  if ns.Buy then
+    frame.buyBtn:SetText(ns.Buy.ButtonText(r))
+    frame.buyBtn:SetEnabled(Data.IsAuctionOpen() and ns.Buy.stage ~= "waiting" and ns.Buy.stage ~= "buying")
+  end
 
   -- главные цифры
   if r.s then
@@ -518,12 +625,31 @@ function UI.Refresh()
     UI.Render(r.status == "ok" and variantLines(r) or { "Здесь появятся варианты цены после скана." })
   elseif activeTab == "ideas" then
     UI.Render(ideaLines())
+  elseif activeTab == "watch" then
+    UI.Render(watchLines())
+  elseif activeTab == "craft" then
+    UI.Render(craftLines())
   elseif activeTab == "ledger" then
     UI.Render(ledgerLines())
   end
+  frame.watchBar:SetShown(activeTab == "watch")
+  local showPost = activeTab == "details" and ns.Post and Data.IsAuctionOpen() and r.status == "ok"
+  frame.postBtn:SetShown(showPost)
+  frame.cancelBtn:SetShown(false)
+  if showPost then
+    frame.postBtn:SetText(ns.Post.ButtonText(r))
+    local ct = ns.Post.CancelText(r)
+    if ct then frame.cancelBtn:SetText(ct); frame.cancelBtn:SetShown(true) end
+  end
+  frame.watchSound:SetChecked(PerekupDB.alertSound ~= false)
   frame.ideasBtn:SetShown(activeTab == "ideas")
+  frame.checkAllBtn:SetShown(activeTab == "ideas")
+  frame.recheck:SetShown(activeTab == "ideas")
+  frame.recheck:SetChecked(PerekupDB.ideasRecheck == true)
+  frame.checkAllBtn:SetText(ns.Ideas.check.running and "Стоп" or "Проверить все")
   frame.ledgerBar:SetShown(activeTab == "ledger")
-  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas")
+  frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas" and activeTab ~= "watch" and activeTab ~= "craft")
+  frame.craftBtn:SetShown(activeTab == "craft")
   if activeTab == "ledger" then
     for _, b in ipairs(frame.periodBtns) do
       if b.days == ledgerDays then b:LockHighlight() else b:UnlockHighlight() end
@@ -614,7 +740,10 @@ local function BuildSettings(parent)
   Label(p, "Окно аукциона", 0, -292, "GameFontNormal")
   check("ahPanel", "Показывать краткий вердикт рядом с окном аукциона", 0, -310)
   check("followAuction", "Брать товар, выбранный в окне аукциона", 0, -334)
-  check("autoScan", "Сканировать сразу, когда товар выбран в окне Перекупа при открытом аукционе", 0, -358)
+  check("autoScan", "Сканировать сразу при выборе товара (аукцион открыт)", 0, -358)
+  local cbC = check("calibrate", "Подстраивать по моим сделкам", 400, -358)
+  Tooltip(cbC, "Сравнивать прогноз с реальными продажами из «Дохода» и поправлять оценку продаж в день " ..
+    "(медиана по партиям, от 3 партий, в пределах x0.25-x2).")
   Label(p, "Выкуп", 400, -292, "GameFontNormal")
   local cbE = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
   cbE:SetSize(24, 24)
@@ -710,6 +839,12 @@ local function Build()
     UI.Refresh()
   end)
   f.suggestBtn:SetPoint("TOPLEFT", 482, -120)
+  f.buyBtn = Button(f, "Выкупить по плану", 176, function() ns.Buy.Click(); UI.Refresh() end)
+  f.buyBtn:SetHeight(20)
+  f.buyBtn:SetPoint("TOPLEFT", 482, -142)
+  Tooltip(f.buyBtn, "Купить все лоты дешевле выбранной цены продажи. Товары: первый клик запрашивает цену у аукциона, " ..
+    "второй подтверждает (если цена выросла больше чем на 2% — покупка отменяется). Предметы: каждый клик покупает следующий лот. " ..
+    "Нужен открытый аукцион и свежий скан.")
 
   -- главные цифры
   f.kpis = {}
@@ -733,11 +868,12 @@ local function Build()
 
   -- вкладки
   f.tabs = {}
-  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты цены" }, { "ideas", "Идеи" },
-    { "ledger", "Доход" }, { "settings", "Настройки" } }
+  local tabDefs = { { "details", "Подробно" }, { "variants", "Варианты" }, { "ideas", "Идеи" },
+    { "watch", "Наблюдение" }, { "craft", "Крафт" }, { "ledger", "Доход" }, { "settings", "Настройки" } }
+  local tabW = math.floor((652 - (#tabDefs - 1) * 4) / #tabDefs)
   for i, t in ipairs(tabDefs) do
-    local b = Button(f, t[2], 120, function() activeTab = t[1]; UI.Refresh() end)
-    b:SetPoint("TOPLEFT", 14 + (i - 1) * 124, -220)
+    local b = Button(f, t[2], tabW, function() activeTab = t[1]; UI.Refresh() end)
+    b:SetPoint("TOPLEFT", 14 + (i - 1) * (tabW + 4), -220)
     f.tabs[t[1]] = b
   end
 
@@ -751,6 +887,56 @@ local function Build()
   f.scroll, f.scrollChild, f.pool, f.rowPool = scroll, child, {}, {}
   f.ideasBtn = Button(f, "Найти идеи", 120, function() ns.Ideas.Run() end)
   f.ideasBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+  -- проверка всех идей сканом при открытом аукционе
+  f.checkAllBtn = Button(f, "Проверить все", 130, function() ns.Ideas.CheckAll() end)
+  f.checkAllBtn:SetPoint("RIGHT", f.ideasBtn, "LEFT", -6, 0)
+  Tooltip(f.checkAllBtn, "При открытом аукционе по очереди сканирует все товары из списка (с паузами под лимит запросов) " ..
+    "и ставит каждой строке точный вердикт «(скан)». Нажмите ещё раз, чтобы остановить.")
+  f.recheck = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+  f.recheck:SetSize(22, 22)
+  f.recheck:SetPoint("RIGHT", f.checkAllBtn, "LEFT", -170, 0)
+  local rl = f.recheck:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  rl:SetPoint("LEFT", f.recheck, "RIGHT", 2, 0)
+  rl:SetText("повторять каждые 15 мин")
+  f.recheck:SetScript("OnClick", function(self) db().ideasRecheck = self:GetChecked() and true or false end)
+  Tooltip(f.recheck, "Пока открыт аукцион, повторять проверку всех идей каждые 15 минут. " ..
+    "По нескольким сканам аддон видит, сколько реально продаётся и как быстро подрезают, и прогноз становится точным.")
+  f.craftBtn = Button(f, "Пересчитать", 120, function() ns.Craft.Update() end)
+  f.craftBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+
+  -- панель вкладки «Наблюдение»: цель для текущего товара, добавить/убрать, проверить
+  f.watchBar = CreateFrame("Frame", nil, f)
+  f.watchBar:SetSize(652, 22)
+  f.watchBar:SetPoint("BOTTOMLEFT", 14, 6)
+  local wl = f.watchBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  wl:SetPoint("LEFT", 0, 0)
+  wl:SetText("Цель:")
+  f.watchTarget = Input(f.watchBar, 0, 0, 90, "Сообщить, если на аукционе появится дешевле этой цены. Пусто — 80% обычной цены.", function() end)
+  f.watchTarget:ClearAllPoints()
+  f.watchTarget:SetPoint("LEFT", wl, "RIGHT", 8, 0)
+  f.watchAdd = Button(f.watchBar, "Добавить текущий", 130, function()
+    if not state.itemID then UI.Status("Сначала выберите товар"); return end
+    local t = Calc.ParseMoney(f.watchTarget:GetText() or "")
+    if not t then
+      local r = Model.Compute()
+      t = r.refPrice and math.floor(r.refPrice * 0.8) or nil
+    end
+    ns.Watch.Add(state.itemID, t)
+  end)
+  f.watchAdd:SetPoint("LEFT", f.watchTarget, "RIGHT", 8, 0)
+  f.watchDel = Button(f.watchBar, "Убрать текущий", 120, function() ns.Watch.Remove(state.itemID) end)
+  f.watchDel:SetPoint("LEFT", f.watchAdd, "RIGHT", 4, 0)
+  f.watchCheck = Button(f.watchBar, "Проверить список", 130, function() ns.Watch.CheckList() end)
+  f.watchCheck:SetPoint("LEFT", f.watchDel, "RIGHT", 4, 0)
+  f.watchSound = CreateFrame("CheckButton", nil, f.watchBar, "UICheckButtonTemplate")
+  f.watchSound:SetSize(22, 22)
+  f.watchSound:SetPoint("LEFT", f.watchCheck, "RIGHT", 6, 0)
+  local ws = f.watchSound:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  ws:SetPoint("LEFT", f.watchSound, "RIGHT", 0, 0)
+  ws:SetText("звук")
+  f.watchSound:SetScript("OnClick", function(self) db().alertSound = self:GetChecked() and true or false end)
+  Tooltip(f.watchSound, "Звук при уведомлении (подешевело ниже цели, подрезали ваши лоты, товар из идей резко подешевел).")
+
   -- панель вкладки «Доход»: период и отслеживание текущего товара
   f.ledgerBar = CreateFrame("Frame", nil, f)
   f.ledgerBar:SetSize(440, 22)
@@ -769,6 +955,15 @@ local function Build()
   f.trackBtn:SetPoint("RIGHT", 0, 0)
   f.settings = BuildSettings(f)
 
+  -- выставление (вкладка «Подробно»): выставить / перевыставить и снять подрезанный лот
+  f.postBtn = Button(f, "Выставить", 220, function() ns.Post.Click(); UI.Refresh() end)
+  f.postBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+  Tooltip(f.postBtn, "Выставить этот товар из сумок по рекомендованной цене (товары — всё одним лотом, предметы — по пачке за клик). " ..
+    "Если вас подрезали, цена — на 1м ниже самой дешёвой чужой. Нужен открытый аукцион.")
+  f.cancelBtn = Button(f, "Снять мой лот", 220, function() ns.Post.CancelClick(); UI.Refresh() end)
+  f.cancelBtn:SetPoint("RIGHT", f.postBtn, "LEFT", -6, 0)
+  Tooltip(f.cancelBtn, "Вас подрезали: снимает по одному вашему лоту дороже новой цены (депозит за него сгорает), " ..
+    "чтобы перевыставить кнопкой справа.")
   f.status = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   f.status:SetPoint("BOTTOMLEFT", 16, 10)
 

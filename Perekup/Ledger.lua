@@ -37,11 +37,33 @@ local function add(kind, itemID, qty, amount)
 end
 
 -- покупка: отслеживаемый товар или тот, что сейчас открыт в Перекупе
+-- Запомнить прогноз в момент выкупа, чтобы потом сравнить с реальными продажами.
+local function rememberForecast(itemID, qty)
+  if itemID ~= Model.state.itemID then return end
+  local ok, r = pcall(Model.Compute)
+  if not (ok and r and r.status == "ok" and r.l and r.l.forecast) then return end
+  local cut = PerekupDB.cut or 0.05
+  db().forecasts = db().forecasts or {}
+  local list = db().forecasts[itemID] or {}
+  list[#list + 1] = {
+    t = time(), qty = (r.s and r.s.sellQty) or qty, sell = r.sell,
+    predUnitNet = math.floor(r.l.avgPrice * (1 - cut) + 0.5),
+    predPerDay = r.l.ownSalesPerDay or (r.l.days and r.l.days > 0 and r.s.sellQty / r.l.days) or nil,
+    predProfit = r.l.profit, predDays = r.l.days, salesFactor = r.salesFactor,
+  }
+  while #list > 10 do table.remove(list, 1) end
+  db().forecasts[itemID] = list
+end
+
 local function onBuy(itemID, qty, amount)
   if not Ledger.IsTracked(itemID) then
     if itemID ~= Model.state.itemID then return end
     Ledger.Track(itemID, true)
   end
+  -- одна партия — один прогноз: повторные покупки в течение часа к ней же
+  local fl = db().forecasts and db().forecasts[itemID]
+  local lastF = fl and fl[#fl]
+  if not lastF or time() - lastF.t > 3600 then rememberForecast(itemID, qty) end
   add("buy", itemID, qty, amount)
 end
 
@@ -129,6 +151,47 @@ function Ledger.ScanMail()
   end
   -- письма, которые уже забрали, больше не держим
   for sig in pairs(d.mailSeen) do if not cur[sig] then d.mailSeen[sig] = nil end end
+end
+
+-- Точность прогнозов: { {itemID, name, f = прогноз, a = факт}, ... } и поправки продаж/цены.
+function Ledger.Accuracy()
+  local Calc = ns.Calc
+  local byItem = {}
+  for _, e in ipairs(db().ledger) do
+    byItem[e.itemID] = byItem[e.itemID] or {}
+    table.insert(byItem[e.itemID], e)
+  end
+  local out, speeds, prices = {}, {}, {}
+  for itemID, list in pairs(db().forecasts or {}) do
+    for i, f in ipairs(list) do
+      -- продажи этой партии — до следующего прогноза
+      local nextT = list[i + 1] and list[i + 1].t or math.huge
+      local entries = {}
+      for _, e in ipairs(byItem[itemID] or {}) do if e.t < nextT then entries[#entries + 1] = e end end
+      local a = Calc.ForecastAccuracy(f, entries, time())
+      if a then
+        out[#out + 1] = { itemID = itemID, name = nameOf(itemID), f = f, a = a }
+        if a.enough then
+          -- отношение к прогнозу без поправки, иначе поправка «съест» сама себя
+          if a.speedRatio then speeds[#speeds + 1] = a.speedRatio * (f.salesFactor or 1) end
+          if a.priceRatio then prices[#prices + 1] = a.priceRatio end
+        end
+      end
+    end
+  end
+  table.sort(out, function(x, y) return x.f.t > y.f.t end)
+  local sf, sn = Calc.Calibration(speeds, 3)
+  local pf, pn = Calc.Calibration(prices, 3)
+  return out, { salesFactor = sf, salesN = sn, priceFactor = pf, priceN = pn }
+end
+
+-- Поправка продаж по вашим сделкам (кешируется на минуту).
+local calCache, calTime = nil, 0
+function Ledger.Calibration()
+  if calCache and time() - calTime < 60 then return calCache end
+  local ok, _, cal = pcall(Ledger.Accuracy)
+  calCache, calTime = ok and cal or {}, time()
+  return calCache
 end
 
 function Ledger.Summary(days)
