@@ -101,6 +101,11 @@ function Model.Compute()
   local estV, estW, srcV, srcW, flow = Data.SalesEstimate(state.itemID, state.link)
   r.flow = flow
   r.V0 = db.salesPerDay or estV
+  -- поправка по вашим реальным сделкам: если продавалось медленнее/быстрее прогноза
+  if not db.salesPerDay and r.V0 and db.calibrate ~= false and ns.Ledger and ns.Ledger.Calibration then
+    local cal = ns.Ledger.Calibration()
+    if cal.salesFactor then r.salesFactor, r.salesN = cal.salesFactor, cal.salesN; r.V0 = r.V0 * cal.salesFactor end
+  end
   r.W = db.inflowPerDay or estW
   r.inflowUnknown = r.W == nil
   r.W = r.W or 0

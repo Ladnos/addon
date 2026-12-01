@@ -412,5 +412,24 @@ local cr2 = Calc.CraftProfit({ output = 1, reagents = { { itemID = 9, qty = 1 } 
 eq(#cr2.missing, 1, "нет цены реагента — отмечено")
 eq(Calc.CraftProfit({ output = 9, reagents = {} }, function(id) return prices[id] end, {}), nil, "нет цены результата")
 
+
+-- точность прогноза и поправка
+local fA = { t = 0, qty = 100, predUnitNet = 100, predPerDay = 50 }
+local aA = Calc.ForecastAccuracy(fA, {
+  { t = 3600, kind = "sale", qty = 20, amount = 1800 },
+  { t = 43200, kind = "sale", qty = 30, amount = 2700 },
+  { t = -5, kind = "sale", qty = 99, amount = 1 },   -- до выкупа — не считается
+}, 86400)
+eq(aA.sold, 50, "продано после выкупа")
+eq(aA.unitNet, 90, "чистыми за штуку")
+eq(aA.days, 1, "идёт продажа — до сейчас")
+eq(aA.speedRatio, 1, "скорость как в прогнозе")
+eq(aA.priceRatio, 0.9, "цена 90% от прогноза")
+eq(aA.enough, true, "данных достаточно")
+eq(Calc.ForecastAccuracy(fA, {}, 100), nil, "продаж нет")
+eq(Calc.Calibration({ 0.5, 0.6, 0.4 }, 3), 0.5, "поправка — медиана")
+eq(Calc.Calibration({ 0.1, 0.1, 0.1 }, 3), 0.25, "поправка не меньше 0.25")
+eq(Calc.Calibration({ 0.5 }, 3), nil, "мало сделок — без поправки")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

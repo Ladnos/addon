@@ -195,8 +195,9 @@ local function detailLines(r)
       M(r.levels[1].price), M(r.levels[#r.levels].price)))
   end
   if r.V0 then
-    add(string.format("Продаётся: %.1f шт/день по %s%s", r.V0, M(r.refPrice),
-      r.salesSource and (" (" .. r.salesSource .. ")") or ""))
+    add(string.format("Продаётся: %.1f шт/день по %s%s%s", r.V0, M(r.refPrice),
+      r.salesSource and (" (" .. r.salesSource .. ")") or "",
+      r.salesFactor and string.format(", с поправкой x%.2f по вашим %d сделкам", r.salesFactor, r.salesN) or ""))
     if r.inflowUnknown then
       add("|cffffaa00Новые лоты конкурентов: неизвестно.|r Кликните товар на аукционе ещё раз минут через 5-10 (лучше через несколько часов) или сделайте полный скан Auctionator на следующий день.")
     else
@@ -476,6 +477,7 @@ local function craftLines()
 end
 
 local LEDGER_X = { 0, 170, 236, 316, 382, 462, 546 }
+local ACC_X = { 0, 190, 280, 370, 470, 540 }
 
 local function ledgerLines()
   local lines = {}
@@ -504,6 +506,33 @@ local function ledgerLines()
           M(it.avgBuy), M(it.deposits), M(it.stockValue)),
         onClick = function() activeTab = "details"; UI.SetItem(tostring(it.itemID)) end,
       })
+    end
+  end
+  -- точность прогноза: сравнение с реальными продажами
+  local acc, cal = ns.Ledger.Accuracy()
+  if #acc > 0 then
+    add("")
+    add("|cffffd100Точность прогноза|r (прогноз в момент выкупа против продаж с почты):")
+    add({ color = "|cffffd100", x = ACC_X, cols = { "Товар", "Цена: прогноз", "факт", "Шт/день: прогноз", "факт", "Продано" } })
+    for i, x in ipairs(acc) do
+      if i > 15 then break end
+      local f, a = x.f, x.a
+      add({ color = a.enough and "|cffffffff" or "|cffaaaaaa", x = ACC_X, cols = {
+        x.name, M(f.predUnitNet or 0), M(math.floor(a.unitNet + 0.5)),
+        f.predPerDay and string.format("%.1f", f.predPerDay) or "—", string.format("%.1f", a.perDay),
+        string.format("%d из %d%s", a.sold, f.qty or 0, a.done and "" or "…"),
+      },
+        tooltip = string.format("Выкуп %s. Прогноз прибыли %s. Цена — чистыми за штуку (после комиссии).%s",
+          date("%d.%m %H:%M", f.t), M(f.predProfit or 0), a.enough and "" or " Пока мало продаж для поправки."),
+        onClick = function() activeTab = "details"; UI.SetItem(tostring(x.itemID)) end,
+      })
+    end
+    if cal.salesFactor then
+      add(string.format("Продажи по вашим %d сделкам идут в %.2f раза от прогноза — аддон %s оценку продаж на эту поправку%s.",
+        cal.salesN, cal.salesFactor, PerekupDB.calibrate ~= false and "умножает" or "мог бы умножать (выключено в «Настройках»)",
+        cal.priceFactor and string.format("; цена продажи — %.0f%% от прогноза", cal.priceFactor * 100) or ""))
+    else
+      add(string.format("|cffaaaaaaДля поправки нужно хотя бы 3 партии, где продано от 5 шт (сейчас %d).|r", cal.salesN or 0))
     end
   end
   add("")
@@ -711,7 +740,10 @@ local function BuildSettings(parent)
   Label(p, "Окно аукциона", 0, -292, "GameFontNormal")
   check("ahPanel", "Показывать краткий вердикт рядом с окном аукциона", 0, -310)
   check("followAuction", "Брать товар, выбранный в окне аукциона", 0, -334)
-  check("autoScan", "Сканировать сразу, когда товар выбран в окне Перекупа при открытом аукционе", 0, -358)
+  check("autoScan", "Сканировать сразу при выборе товара (аукцион открыт)", 0, -358)
+  local cbC = check("calibrate", "Подстраивать по моим сделкам", 400, -358)
+  Tooltip(cbC, "Сравнивать прогноз с реальными продажами из «Дохода» и поправлять оценку продаж в день " ..
+    "(медиана по партиям, от 3 партий, в пределах x0.25-x2).")
   Label(p, "Выкуп", 400, -292, "GameFontNormal")
   local cbE = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
   cbE:SetSize(24, 24)

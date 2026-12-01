@@ -181,11 +181,14 @@ assert(ns.Model.state.ownQty == 5 and ownSeen, "свои лоты не учте�
 -- учёт дохода: покупка открытого товара, депозит, продажа с почты
 local function fire(e, ...) for _, f in ipairs(handlers[e]) do f.scripts.OnEvent(f, e, ...) end end
 ns.Model.SetItem(2589, LINK)
+PerekupDB.salesPerDay = 10   -- чтобы был прогноз, который запомнится при выкупе
 G.C_AuctionHouse.StartCommoditiesPurchase(2589, 40)
 fire("COMMODITY_PRICE_UPDATED", 500, 20000)
 G.C_AuctionHouse.ConfirmCommoditiesPurchase(2589, 40)
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 assert(ns.Ledger.IsTracked(2589), "товар не стал отслеживаемым")
+PerekupDB.salesPerDay = nil
+assert(PerekupDB.forecasts and #PerekupDB.forecasts[2589] == 1, "прогноз при выкупе не запомнен")
 G.C_Item.GetItemID = function() return 2589 end
 G.C_AuctionHouse.PostCommodity({}, 2, 40, 900)
 G.GetInboxNumItems = function() return 2 end
@@ -196,8 +199,13 @@ local sum = ns.Ledger.Summary()
 assert(sum.total.spent == 20000 and sum.total.bought == 40, "покупка не записана")
 assert(sum.total.deposits == 120, "депозит не записан")
 assert(sum.total.sold == 20 and sum.total.income == 2 * (9000 - 450 + 60), "продажи записаны неверно: " .. sum.total.sold)
+local acc = ns.Ledger.Accuracy()
+assert(#acc == 1 and acc[1].a.sold == 20, "точность прогноза не посчитана")
 ns.UI.ShowTab("ledger")
 for _, l in ipairs(captured) do if type(l) == "string" then print(l) else print(table.concat(l.cols, " | ")) end end
+local accSeen = false
+for _, l in ipairs(captured) do if type(l) == "string" and l:find("Точность прогноза") then accSeen = true end end
+assert(accSeen, "нет раздела точности прогноза")
 -- выкуп по плану: клик — запрос цены, проверка, клик — подтверждение; дороже плана — отмена
 ns.Model.SetItem(2589, LINK)
 for _, f in ipairs(handlers.COMMODITY_SEARCH_RESULTS_UPDATED) do f.scripts.OnEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", 2589) end
