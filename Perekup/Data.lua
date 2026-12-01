@@ -331,22 +331,23 @@ end
 
 -- Лучшая доступная оценка продаж и новых лотов в день.
 -- Продажи: TSM -> ваши сканы -> история Auctionator. Новые лоты: ваши сканы -> история Auctionator.
--- Возвращает продаж/день, новых лотов/день (nil, если неизвестно), источник продаж, источник новых лотов,
--- функцию «новых лотов дешевле P в день» и сколько чужих лотов в день встаёт ровно по вашей цене (по сканам).
+-- Возвращает продаж/день, подрезающих/день (nil, если неизвестно), источник продаж, источник новых лотов,
+-- flow — разбор новых лотов по сканам (Calc.EstimateFlow) или nil, если сканов мало.
+-- Без сканов история видит только рост остатка, без разбора по ценам: весь он считается подрезающими.
 function Data.SalesEstimate(itemID, link)
-  local snapV, snapW, hours, snapBelow, snapMatch = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
+  local flow = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
   local histV, histDays, histW = ns.Calc.SalesFromAvailability(Data.AuctionatorAvailabilitySeries(itemID, link))
-  local snapSrc = hours and string.format("по вашим сканам за %.0f ч", hours)
+  local snapSrc = flow and string.format("по вашим сканам за %.0f ч", flow.hours)
   local histSrc = histDays and string.format("по истории Auctionator за %d дн., нижняя оценка", histDays)
   local V, srcV
   local tsm = Data.TSMSales(itemID)
   if tsm then V, srcV = tsm, "TSM, регион"
-  elseif snapV then V, srcV = snapV, snapSrc
+  elseif flow then V, srcV = flow.sales, snapSrc
   elseif histV then V, srcV = histV, histSrc end
-  local W, srcW, inflowAt
-  if snapW then W, srcW, inflowAt = snapW, snapSrc, snapBelow
+  local W, srcW
+  if flow then W, srcW = flow.undercut, snapSrc
   elseif histW then W, srcW = histW, histSrc end
-  return V, W, srcV, srcW, inflowAt, snapW and snapMatch
+  return V, W, srcV, srcW, flow
 end
 
 -- ---------- полная база Auctionator (для списка идей) ----------

@@ -199,13 +199,18 @@ local function detailLines(r)
     if r.inflowUnknown then
       add("|cffffaa00Новые лоты конкурентов: неизвестно.|r Кликните товар на аукционе ещё раз минут через 5-10 (лучше через несколько часов) или сделайте полный скан Auctionator на следующий день.")
     else
-      add(string.format("Конкуренты выставляют: %.1f шт/день%s", r.W, r.inflowSource and (" (" .. r.inflowSource .. ")") or ""))
-      if r.inflowAt and r.sell then
-        add(string.format("  из них дешевле %s (их пришлось бы откупать): %.1f шт/день", M(r.sell), r.inflowAt(r.sell)))
-      end
-      if r.matchKnown then
-        add(string.format("  ровно по вашей цене (встают рядом, делят покупателей): %.1f шт/день%s", r.M,
+      local fl = r.flow
+      if fl and not PerekupDB.inflowPerDay then
+        add(string.format("Конкуренты выставляют: %.1f шт/день (%s). Относительно самой дешёвой цены на тот момент:", fl.added, r.inflowSource or ""))
+        add(string.format("  подрезают (ниже неё, при удержании их откупать): %.1f шт/день, в среднем на %.1f%% дешевле", r.W, r.depth * 100))
+        add(string.format("  встают рядом (ровно по ней, делят с вами покупателей): %.1f шт/день%s", r.M,
           PerekupDB.matchPerDay and " (вручную)" or ""))
+        add(string.format("  дороже (не мешают, пока висят ваши): %.1f шт/день", fl.above))
+      else
+        add(string.format("Подрезают (при удержании их откупать): %.1f шт/день%s", r.W, r.inflowSource and (" (" .. r.inflowSource .. ")") or ""))
+        if r.matchKnown then
+          add(string.format("  встают рядом с вашей ценой: %.1f шт/день%s", r.M, PerekupDB.matchPerDay and " (вручную)" or ""))
+        end
       end
     end
   else
@@ -523,7 +528,7 @@ local function BuildSettings(parent)
 
   Label(p, "Рынок", 0, -70, "GameFontNormal")
   field("salesPerDay", "Продаж/день", 0, -92, 80, "Сколько штук в день продаётся по обычной цене. Пусто — из TSM, ваших сканов или истории Auctionator.", num, fmt)
-  field("inflowPerDay", "Новых лотов/день", 100, -92, 90, "Сколько штук в день выставляют конкуренты. Пусто — оценка по сканам.", num, fmt)
+  field("inflowPerDay", "Подрезают/день", 100, -92, 90, "Сколько штук в день конкуренты выставляют дешевле самой низкой цены. Удерживая цену, их придётся откупать. Пусто — оценка по сканам.", num, fmt)
   field("matchPerDay", "По моей цене/день", 210, -92, 100, "Сколько штук в день конкуренты выставляют ровно по вашей цене. Их не выкупаем, они делят с вами покупателей. Пусто — оценка по сканам.", num, fmt)
   field("elasticity", "Эластичность", 330, -92, 70, "1 — цена x2, продаж /2. 0 — спрос не зависит от цены. 2 — цена x2, продаж /4.", num, fmt)
   field("horizon", "Горизонт, дней", 420, -92, 70, "За сколько дней готовы распродать. Дольше — вердикт «рискованно».", num, fmt)

@@ -82,19 +82,18 @@ function Model.Compute()
   for _, lv in ipairs(levels) do r.total = r.total + lv.qty end
 
   -- ликвидность
-  local estV, estW, srcV, srcW, inflowAt, estM = Data.SalesEstimate(state.itemID, state.link)
-  -- по сканам знаем цены новых лотов: откупать нужно только те, что дешевле нашей цены
-  if db.inflowPerDay then inflowAt = nil end
-  r.inflowAt = inflowAt
+  local estV, estW, srcV, srcW, flow = Data.SalesEstimate(state.itemID, state.link)
+  r.flow = flow
   r.V0 = db.salesPerDay or estV
   r.W = db.inflowPerDay or estW
   r.inflowUnknown = r.W == nil
   r.W = r.W or 0
   r.salesSource = db.salesPerDay and "вручную" or srcV
   r.inflowSource = db.inflowPerDay and "вручную" or srcW
-  -- лоты конкурентов ровно по вашей цене: по сканам. Без сканов (история Auctionator) они уже внутри W.
-  r.M = db.matchPerDay or (inflowAt and estM) or 0
-  r.matchKnown = db.matchPerDay ~= nil or (inflowAt ~= nil and estM ~= nil)
+  -- вставшие рядом с самой дешёвой ценой: по сканам. Без сканов (история Auctionator) они уже внутри W.
+  r.M = db.matchPerDay or (flow and flow.match) or 0
+  r.matchKnown = db.matchPerDay ~= nil or flow ~= nil
+  r.depth = flow and flow.depth or 0
   r.refPrice = r.median or r.aPrice or levels[1].price
   -- свои лоты: не выкупаем, продаём вместе с выкупленными. Их стоимость — сколько вы выручили бы
   -- по обычной цене (можно задать свою в настройках).
@@ -107,12 +106,12 @@ function Model.Compute()
   local liqParams = {
     salesPerDay = r.V0, refPrice = r.refPrice, elasticity = db.elasticity or 1, inflowPerDay = r.W,
     durationDays = durDays, depositPerUnit = deposit, horizonDays = db.horizon or 7, cut = cut,
-    inflowAt = inflowAt, matchPerDay = r.M, buyEqual = db.buyEqual == true,
+    matchPerDay = r.M, undercutDepth = r.depth, buyEqual = db.buyEqual == true,
   }
   local verdictOpts = {
     budget = r.budget, minRoi = db.minRoi or 0, cut = cut,
     salesPerDay = r.V0, inflowPerDay = r.W, refPrice = r.refPrice, elasticity = db.elasticity or 1,
-    inflowUnknown = r.inflowUnknown, inflowAt = inflowAt, matchPerDay = r.M, buyEqual = db.buyEqual == true,
+    inflowUnknown = r.inflowUnknown, matchPerDay = r.M, buyEqual = db.buyEqual == true,
   }
 
   -- варианты цены (на 1м ниже следующего лота)

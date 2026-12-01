@@ -208,11 +208,15 @@ function Calc.Liquidity(s, p)
   local S = s.sell
   local V = V0
   if P0 and P0 > 0 and S > 0 then V = V0 * (S / P0) ^ (-e) end
-  local W = (p.inflowAt and p.inflowAt(S)) or p.inflowPerDay or 0
-  local M = (p.matchAt and p.matchAt(S)) or p.matchPerDay or 0
-  if p.buyEqual then W, M = W + M, 0 end
-  -- новые лоты конкуренты ставят чуть ниже нашей цены: откупаем их почти по S
-  local inflowPrice = p.inflowPrice or (S - 1)
+  local W = p.inflowPerDay or 0
+  local M = p.matchPerDay or 0
+  -- подрезающие ставят чуть ниже вашей цены (в среднем на undercutDepth): откупаем их по этой цене
+  local inflowPrice = p.inflowPrice or math.min(S - 1, floor(S * (1 - (p.undercutDepth or 0)) + 0.5))
+  if p.buyEqual then
+    -- вставших рядом тоже выкупаем, по вашей цене
+    if W + M > 0 then inflowPrice = floor((W * inflowPrice + M * S) / (W + M) + 0.5) end
+    W, M = W + M, 0
+  end
   local d = p.durationDays or 2
   local dep = p.depositPerUnit or 0
   local H = p.horizonDays or 7
@@ -225,7 +229,8 @@ function Calc.Liquidity(s, p)
     return all > 0 and mine / all or 1
   end
 
-  local r = { equalQty = E, salesPerDay = V, inflowPerDay = W, matchPerDay = M, netDemand = V - W - M, horizon = H }
+  local r = { equalQty = E, salesPerDay = V, inflowPerDay = W, matchPerDay = M, netDemand = V - W - M, horizon = H,
+    inflowPrice = inflowPrice }
   if V - W - M <= 0 then
     r.fails = true
     r.matchFails = M > 0 and V - W > 0
@@ -267,42 +272,47 @@ function Calc.Liquidity(s, p)
 end
 
 -- Оценить поток продаж и новых лотов по последовательным сканам.
--- snaps: { {t = <секунды>, levels = { [price] = qty }}, ... } по возрастанию времени.
+-- snaps: { {t = <секунды>, levels = { [price] = qty }, own =, ownMin =}, ... } по возрастанию времени.
 -- Уменьшение количества = продажи (или снятия), увеличение = новые лоты.
 -- Пары с резким падением (>40% рынка менее чем за час) считаем собственным выкупом и пропускаем.
--- Возвращает salesPerDay, inflowPerDay, hoursObserved или nil.
--- Четвёртым значением возвращает функцию inflowBelow(P): сколько новых штук в день появляется дешевле P.
--- Удерживая цену P, откупать нужно только их: лоты дороже P продаваться не будут, пока висят ваши.
--- Пятым значением — сколько чужих штук в день выставляют ровно по вашей цене (снимок хранит ownMin);
--- если ваших лотов в снимке нет — по самой низкой цене на аукционе.
+--
+-- Новые лоты продавцы ставят не по абсолютной цене, а относительно самой дешёвой на момент выставления:
+-- ровно по ней (встают рядом) или чуть ниже (подрезают). Поэтому делим их относительно самой низкой цены
+-- предыдущего снимка (с учётом ваших лотов):
+--   undercut — дешевле неё: удерживая свою цену, их придётся откупать (в среднем на depth дешевле);
+--   match    — ровно по ней: не выкупаем, делят с вами покупателей;
+--   above    — дороже: пока висят ваши, не продаются.
+-- Когда вы выкупили всё дешёвое и стоите первым, те же продавцы встанут на вашу цену или чуть ниже.
+-- Возвращает { sales =, added =, hours =, undercut =, match =, above =, depth = } (штук в день) или nil.
 function Calc.EstimateFlow(snaps)
-  local sold, added, seconds, matched = 0, 0, 0, 0
-  local addedAt = {}
+  local sold, added, seconds = 0, 0, 0
+  local under, matched, above, depthSum = 0, 0, 0, 0
   for i = 2, #(snaps or {}) do
     local a, b = snaps[i - 1], snaps[i]
     local dt = (b.t or 0) - (a.t or 0)
     if dt >= 300 and dt <= 3 * 86400 then
       local down, up, totalA = 0, 0, 0
       local prices = {}
-      for p, q in pairs(a.levels) do prices[p] = true; totalA = totalA + q end
+      local floorA = a.ownMin
+      for p, q in pairs(a.levels) do
+        prices[p] = true; totalA = totalA + q
+        if not floorA or p < floorA then floorA = p end
+      end
       for p in pairs(b.levels) do prices[p] = true end
-      -- новые чужие лоты ровно по вашей цене (или по самой низкой, если ваших нет): «встали рядом».
-      -- Их считаем отдельно и не добавляем к «дешевле P»: удерживая P, вы получите их по P, а не ниже.
-      local ref = b.ownMin or a.ownMin
-      if not ref then for p in pairs(a.levels) do if not ref or p < ref then ref = p end end end
-      local addedPair, matchedPair = {}, 0
+      local u, m, ab, dsum = 0, 0, 0, 0
       for p in pairs(prices) do
         local diff = (b.levels[p] or 0) - (a.levels[p] or 0)
         if diff < 0 then down = down - diff
         elseif diff > 0 then
           up = up + diff
-          if p == ref then matchedPair = diff else addedPair[p] = diff end
+          if not floorA or p == floorA then m = m + diff
+          elseif p < floorA then u = u + diff; dsum = dsum + diff * (floorA - p) / floorA
+          else ab = ab + diff end
         end
       end
       local selfBuyout = dt < 3600 and totalA > 0 and down > 0.4 * totalA
       if not selfBuyout then
-        matched = matched + matchedPair
-        for p, q in pairs(addedPair) do addedAt[p] = (addedAt[p] or 0) + q end
+        under, matched, above, depthSum = under + u, matched + m, above + ab, depthSum + dsum
         -- ваши проданные штуки — тоже продажи рынка; ваши новые лоты — не конкуренты
         local ownDown = math.max(0, (a.own or 0) - (b.own or 0))
         sold, added, seconds = sold + down + ownDown, added + up, seconds + dt
@@ -311,12 +321,11 @@ function Calc.EstimateFlow(snaps)
   end
   if seconds <= 0 then return nil end
   local days = seconds / 86400
-  local below = function(P)
-    local n = 0
-    for p, q in pairs(addedAt) do if p < P then n = n + q end end
-    return n / days
-  end
-  return sold / days, added / days, seconds / 3600, below, matched / days
+  return {
+    sales = sold / days, added = added / days, hours = seconds / 3600,
+    undercut = under / days, match = matched / days, above = above / days,
+    depth = under > 0 and depthSum / under or 0,
+  }
 end
 
 -- Лучший сценарий с учётом ликвидности (s.liq заполнен Calc.Liquidity):
@@ -385,9 +394,11 @@ function Calc.Verdict(s, l, opts)
   local function why(t) v.reasons[#v.reasons + 1] = t end
   local no, risky = false, false
 
-  local Wp = (opts.inflowAt and s.sell and opts.inflowAt(s.sell)) or opts.inflowPerDay
-  if Wp and not opts.buyEqual then Wp = Wp + (opts.matchPerDay or 0) end
-  v.maxHoldPrice = not opts.inflowAt and Calc.MaxHoldPrice(opts.salesPerDay, Wp, opts.refPrice, opts.elasticity) or nil
+  -- подрезающие и вставшие рядом идут за вашей ценой, поэтому их поток от неё почти не зависит:
+  -- держать можно, пока продаж по цене больше, чем их вместе
+  local Wp = opts.inflowPerDay
+  if Wp then Wp = Wp + (opts.matchPerDay or 0) end
+  v.maxHoldPrice = Calc.MaxHoldPrice(opts.salesPerDay, Wp, opts.refPrice, opts.elasticity)
 
   if s.qty == 0 and (s.ownQty or 0) == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
   if l and opts.inflowUnknown then
@@ -402,11 +413,11 @@ function Calc.Verdict(s, l, opts)
         why(string.format("конкуренты встают по вашей цене (%.1f шт/день) и вместе с откупом новых лотов это не меньше продаж (%.1f/день): ваши почти не продаются",
           l.matchPerDay, l.salesPerDay))
       else
-        why("конкуренты выставляют больше, чем продаётся по этой цене: удержать нельзя")
+        why("подрезающих конкурентов больше, чем продаётся по этой цене: удержать нельзя")
       end
     else
       -- деньги в день во время удержания: + продажи, - откуп новых лотов
-      v.dailyDefend = floor(l.inflowPerDay * (s.sell - 1) + 0.5)
+      v.dailyDefend = floor(l.inflowPerDay * (l.inflowPrice or (s.sell - 1)) + 0.5)
       v.dailyIncome = floor((l.ownSalesPerDay or l.salesPerDay) * s.sell * (1 - cut) + 0.5)
       v.dailyFlow = v.dailyIncome - v.dailyDefend
       local deficit = v.dailyFlow < 0 and -v.dailyFlow * l.days or 0
@@ -465,7 +476,7 @@ function Calc.SuggestPrice(levels, o)
   local low = levels[1].price + 1
   local high = math.max(levels[#levels].price, lp.refPrice or 0)
   local holdW = lp.inflowPerDay and (lp.inflowPerDay + (lp.buyEqual and 0 or (lp.matchPerDay or 0)))
-  local maxHold = not lp.inflowAt and Calc.MaxHoldPrice(lp.salesPerDay, holdW, lp.refPrice, lp.elasticity) or nil
+  local maxHold = Calc.MaxHoldPrice(lp.salesPerDay, holdW, lp.refPrice, lp.elasticity)
   if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2))
   elseif maxHold ~= 0 then high = high * 2 end
   if o.maxPrice and o.maxPrice >= low then high = math.min(high, o.maxPrice) end
@@ -510,7 +521,7 @@ function Calc.SuggestPrice(levels, o)
     if not fallback then return nil end
     local f = fallback
     if f.liq and f.liq.fails then
-      f.reason = string.format("выгодной цены нет: по любой цене новых лотов дешевле вас и по вашей цене (%.1f/день) не меньше, чем продаётся (%.1f/день). " ..
+      f.reason = string.format("выгодной цены нет: подрезающих и встающих рядом (%.1f/день) не меньше, чем продаётся по любой цене (%.1f/день). " ..
         "Показана наименее убыточная цена: держать %d дн. и слить остаток", f.liq.inflowPerDay + (f.liq.matchPerDay or 0), f.liq.salesPerDay, f.liq.horizon)
     else
       f.reason = "выгодной цены нет: показана наименее убыточная. Причина — в списке выше"
@@ -521,7 +532,8 @@ function Calc.SuggestPrice(levels, o)
   local s, l = best.scenario, best.liq
   local parts = {}
   if l and not l.fails then
-    parts[#parts + 1] = string.format("самая прибыльная цена, которую можно удержать: продажи %.1f шт/день против %.1f новых лотов", l.salesPerDay, l.inflowPerDay)
+    parts[#parts + 1] = string.format("самая прибыльная цена, которую можно удержать: продажи %.1f шт/день, подрезают %.1f, встают рядом %.1f",
+      l.salesPerDay, l.inflowPerDay, l.matchPerDay or 0)
     if best.verdict.maxHoldPrice and best.verdict.maxHoldPrice > 0 then
       parts[#parts + 1] = "предел удержания " .. Calc.FormatMoney(best.verdict.maxHoldPrice)
     end
@@ -543,7 +555,7 @@ end
 -- o: cut, budget, minRoi, elasticity, horizonDays, depositPerUnit, durationDays, minDays (по умолчанию 3),
 --    фильтры из настроек: minSales (2), minQty (3), minProfit, maxCost (макс. вложение в товар),
 --    maxDays (распродать не дольше), onlyGo (только «стоит»),
---    flow = { V =, W =, inflowAt =, match = } — продажи и новые лоты по вашим сканам этого товара (Calc.EstimateFlow).
+--    flow — Calc.EstimateFlow по вашим сканам этого товара: продажи, подрезающие и встающие рядом.
 -- Без сканов вердикт «стоит» заменяется на «check» (проверить сканом).
 function Calc.Idea(days, o)
   o = o or {}
@@ -568,10 +580,10 @@ function Calc.Idea(days, o)
   -- по отдельности, и сколько встаёт ровно по вашей цене, она не знает. Если товар вы уже сканировали
   -- несколько раз, берём продажи и новые лоты из сканов — так же, как подробный расчёт.
   local flow = o.flow
-  local inflowAt, M = nil, 0
+  local M, depth = 0, 0
   local rough = true
-  if flow and flow.V and flow.V > 0 then
-    V, W, inflowAt, M, rough = flow.V, flow.W or W, flow.inflowAt, flow.match or 0, false
+  if flow and flow.sales and flow.sales > 0 then
+    V, W, M, depth, rough = flow.sales, flow.undercut or 0, flow.match or 0, flow.depth or 0, false
   end
   -- штучные и редкие товары не для перекупа: мало продаж и мало лотов, оценка по истории ненадёжна
   if V < (o.minSales or 2) or Q < (o.minQty or 3) then return nil end
@@ -580,12 +592,12 @@ function Calc.Idea(days, o)
   local liq = {
     salesPerDay = V, refPrice = P0, elasticity = o.elasticity or 1, inflowPerDay = W,
     durationDays = o.durationDays or 2, depositPerUnit = o.depositPerUnit or 0,
-    horizonDays = o.horizonDays or 7, cut = o.cut or 0.05, inflowAt = inflowAt, matchPerDay = M,
+    horizonDays = o.horizonDays or 7, cut = o.cut or 0.05, matchPerDay = M, undercutDepth = depth,
   }
   local ver = {
     budget = o.budget, minRoi = o.minRoi or 0, cut = o.cut or 0.05,
     salesPerDay = V, inflowPerDay = W, refPrice = P0, elasticity = o.elasticity or 1,
-    inflowAt = inflowAt, matchPerDay = M,
+    matchPerDay = M,
   }
   -- дороже, чем товар когда-либо стоил за историю, не предлагаем: такую цену рынок не проверял
   local sug = Calc.SuggestPrice(levels, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget, liq = liq, verdict = ver,
