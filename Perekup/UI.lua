@@ -221,6 +221,10 @@ local function detailLines(r)
     (r.money and r.cap and r.cap > 0 and r.cap < r.money) and (" (лимит трат; у персонажа " .. M(r.money) .. ")")
     or (r.money and " (всё золото персонажа)" or "")))
   if r.avail then add(string.format("Обычно на аукционе висит ~%d шт (по истории Auctionator)", r.avail)) end
+  if r.ownQty > 0 and r.ownMin and r.levels[1] and r.levels[1].price < r.ownMin then
+    add(string.format("|cffff8800Вас подрезали:|r самая дешёвая чужая %s, ваши по %s. Кнопки внизу: «Снять мой лот» и «Перевыставить» по %s.",
+      M(r.levels[1].price), M(r.ownMin), M(math.max(1, r.levels[1].price - 1))))
+  end
   if r.ownQty > 0 then
     add(string.format("|cff66ccffВаши лоты на аукционе: %d шт%s.|r Их не выкупаем, они продаются вместе с выкупленными по выбранной цене. " ..
       "Их стоимость: %s за шт (%s).", r.ownQty, r.ownMin and (", от " .. M(r.ownMin)) or "", M(r.ownCost),
@@ -570,6 +574,14 @@ function UI.Refresh()
     UI.Render(ledgerLines())
   end
   frame.watchBar:SetShown(activeTab == "watch")
+  local showPost = activeTab == "details" and ns.Post and Data.IsAuctionOpen() and r.status == "ok"
+  frame.postBtn:SetShown(showPost)
+  frame.cancelBtn:SetShown(false)
+  if showPost then
+    frame.postBtn:SetText(ns.Post.ButtonText(r))
+    local ct = ns.Post.CancelText(r)
+    if ct then frame.cancelBtn:SetText(ct); frame.cancelBtn:SetShown(true) end
+  end
   frame.watchSound:SetChecked(PerekupDB.alertSound ~= false)
   frame.ideasBtn:SetShown(activeTab == "ideas")
   frame.checkAllBtn:SetShown(activeTab == "ideas")
@@ -877,6 +889,15 @@ local function Build()
   f.trackBtn:SetPoint("RIGHT", 0, 0)
   f.settings = BuildSettings(f)
 
+  -- выставление (вкладка «Подробно»): выставить / перевыставить и снять подрезанный лот
+  f.postBtn = Button(f, "Выставить", 220, function() ns.Post.Click(); UI.Refresh() end)
+  f.postBtn:SetPoint("BOTTOMRIGHT", -14, 6)
+  Tooltip(f.postBtn, "Выставить этот товар из сумок по рекомендованной цене (товары — всё одним лотом, предметы — по пачке за клик). " ..
+    "Если вас подрезали, цена — на 1м ниже самой дешёвой чужой. Нужен открытый аукцион.")
+  f.cancelBtn = Button(f, "Снять мой лот", 220, function() ns.Post.CancelClick(); UI.Refresh() end)
+  f.cancelBtn:SetPoint("RIGHT", f.postBtn, "LEFT", -6, 0)
+  Tooltip(f.cancelBtn, "Вас подрезали: снимает по одному вашему лоту дороже новой цены (депозит за него сгорает), " ..
+    "чтобы перевыставить кнопкой справа.")
   f.status = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   f.status:SetPoint("BOTTOMLEFT", 16, 10)
 

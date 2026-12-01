@@ -219,4 +219,30 @@ ns.Buy.Click()
 assert(confirmed == plan.qty, "покупка не подтверждена")
 fire("COMMODITY_PURCHASE_SUCCEEDED")
 assert(ns.Buy.stage == "idle", "после покупки не сброшено")
+-- выставление: все штуки из сумок по рекомендованной цене; подрезали — на 1м ниже и снять свой лот
+G.C_Container = {
+  GetContainerNumSlots = function(bag) return bag == 0 and 2 or 0 end,
+  GetContainerItemInfo = function(bag, slot) return { itemID = 2589, stackCount = slot == 1 and 20 or 15 } end,
+}
+G.ItemLocation = { CreateFromBagAndSlot = function(_, b, s) return { bag = b, slot = s } end }
+local posted
+G.C_AuctionHouse.PostCommodity = function(loc, d, q, price) posted = { q = q, price = price } end
+local _, inBags = ns.Post.BagStacks(2589)
+assert(inBags == 35, "сумки не прочитаны")
+ns.Model.state.ownQty, ns.Model.state.ownMin = 0, nil
+ns.Post.Click()
+assert(posted and posted.q == 35 and posted.price == ns.Model.Compute().sell, "выставлено не по рекомендованной цене")
+-- свои лоты по 700 дороже чужих по 500 — подрезали
+ns.Model.state.ownQty, ns.Model.state.ownMin = 5, 700
+local pr, under = ns.Post.Price()
+assert(under and pr == 499, "цена перевыставления неверна: " .. tostring(pr))
+G.C_AuctionHouse.GetNumOwnedAuctions = function() return 1 end
+G.C_AuctionHouse.GetOwnedAuctionInfo = function() return { auctionID = 77, itemKey = { itemID = 2589 }, buyoutAmount = 700, quantity = 5, status = 0 } end
+local cancelled
+G.C_AuctionHouse.CancelAuction = function(id) cancelled = id end
+fire("OWNED_AUCTIONS_UPDATED")
+assert(ns.Post.CancelText() ~= nil, "нет кнопки снять лот")
+ns.Post.CancelClick()
+assert(cancelled == 77, "лот не снят")
+ns.UI.ShowTab("details")
 print("SMOKE OK")

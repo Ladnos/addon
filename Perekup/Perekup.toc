@@ -15,6 +15,7 @@ Ideas.lua
 Watch.lua
 Ledger.lua
 Buy.lua
+Post.lua
 UI.lua
 AHPanel.lua
 Perekup.lua
