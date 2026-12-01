@@ -135,8 +135,8 @@ assert(w0 == 20 / 2 or w0 ~= nil, "приток из истории Auctionator 
 G.Auctionator.Database.db = { ["2589"] = {}, ["4306"] = {}, ["g:123"] = {} }
 G.Auctionator.Database.GetPriceHistory = function(_, key)
   if key == "4306" then
-    return { { rawDay = 1, minSeen = 1000, available = 40 }, { rawDay = 2, minSeen = 1000, available = 30 },
-             { rawDay = 3, minSeen = 1000, available = 35 }, { rawDay = 4, minSeen = 800, available = 25 } }
+    return { { rawDay = 1, minSeen = 1000, available = 300 }, { rawDay = 2, minSeen = 1000, available = 100 },
+             { rawDay = 3, minSeen = 1000, available = 300 }, { rawDay = 4, minSeen = 800, available = 25 } }
   end
   return { { rawDay = 1, minSeen = 500, available = 5 } }
 end

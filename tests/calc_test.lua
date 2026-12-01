@@ -182,7 +182,7 @@ eq(Calc.Verdict(scU, lU, { inflowUnknown = true }).code, "risky", "приток 
 
 -- идеи по истории Auctionator
 local hist = {}
-local av = { 40, 30, 35, 25, 30, 20, 25 }
+local av = { 300, 100, 300, 100, 300, 100, 25 }
 for i = 1, 7 do hist[i] = { price = (i == 7) and 8*G or 10*G, available = av[i] } end
 local idea = Calc.Idea(hist, { cut = 0.05, budget = 1000*G, horizonDays = 14 })
 eq(idea ~= nil, true, "идея посчитана")

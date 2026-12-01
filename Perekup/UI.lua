@@ -249,7 +249,7 @@ local function detailLines(r)
       add(string.format("Прогноз: выставляете по %s, самую низкую цену подрезают ~%.1f%% в день%s%s; " ..
         "конкуренты добавляют ~%.1f шт/день; свои лоты перевыставляете по самой низкой цене раз в 12 ч.",
         M(r.sell), (l.decayPerDay or 0) * 100, r.decaySource and (" (" .. r.decaySource .. ")") or "",
-        r.sell > r.refPrice and (", пока не дойдёт до обычной " .. M(r.refPrice)) or "", l.inflowPerDay))
+        (r.floorPrice and r.sell > r.floorPrice) and (", пока не вернётся к цене до выкупа " .. M(r.floorPrice)) or ", но ниже неё не опустится", l.inflowPerDay))
       if r.decayUnknown then
         add("|cffffaa00Скорость падения цены неизвестна:|r нет сканов и истории цен. Впишите её в «Настройках» («Падение, %/день») или кликните товар на аукционе несколько раз с перерывом.")
       end

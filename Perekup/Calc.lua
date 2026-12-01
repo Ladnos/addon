@@ -795,7 +795,7 @@ function Calc.Idea(days, o)
     durationDays = o.durationDays or 2, depositPerUnit = o.depositPerUnit or 0,
     horizonDays = o.horizonDays or 7, cut = o.cut or 0.05, matchPerDay = M, undercutDepth = depth,
     -- для прогноза: как быстро сползает цена и сколько лотов добавляют конкуренты
-    decayPerDay = (flow and flow.decay) or Calc.DecayFromHistory(prices) or 0, newPerDay = W + M, floorPrice = P0,
+    decayPerDay = (flow and flow.decay) or Calc.DecayFromHistory(prices) or 0, newPerDay = W + M, floorPrice = math.min(P0, cur),
   }
   local ver = {
     budget = o.budget, minRoi = o.minRoi or 0, cut = o.cut or 0.05,
