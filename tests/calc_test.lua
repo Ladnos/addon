@@ -92,10 +92,11 @@ local snaps = {
   { t = 43200, levels = { [10] = 8,  [12] = 5, [11] = 1 } },   -- продано 2, добавлено 1 за 12ч
   { t = 86400, levels = { [10] = 6,  [12] = 5, [11] = 1 } },   -- продано 2 за 12ч
 }
-local v, w, h = Calc.EstimateFlow(snaps)
-eq(v, 4, "продаж в день по сканам")
-eq(w, 1, "новых лотов в день по сканам")
-eq(h, 24, "часов наблюдения")
+local fl = Calc.EstimateFlow(snaps)
+eq(fl.sales, 4, "продаж в день по сканам")
+eq(fl.added, 1, "новых лотов в день по сканам")
+eq(fl.hours, 24, "часов наблюдения")
+eq(fl.above, 1, "лот по 11 при самой дешёвой 10 — дороже")
 -- собственный выкуп пропускается
 local v2 = Calc.EstimateFlow({ { t = 0, levels = { [10] = 10 } }, { t = 600, levels = { [10] = 1 } } })
 eq(v2, nil, "свой выкуп не считается продажами")
@@ -208,13 +209,13 @@ local so2 = Calc.SuggestPrice(Calc.Levels({ {price=20*G, qty=3} }), { cut = 0.05
   liq = { salesPerDay = 4, refPrice = 10*G, elasticity = 1, horizonDays = 30 }, verdict = { salesPerDay = 4, refPrice = 10*G, elasticity = 1 } })
 eq(so2 ~= nil, true, "цена предлагается и без выкупа, если есть свои лоты")
 -- поток: свои проданные — продажи, свои выставленные — не конкуренты
-local fv, fw = Calc.EstimateFlow({
+local flo = Calc.EstimateFlow({
   { t = 0, levels = { [10] = 10 }, own = 5 },
   { t = 86400, levels = { [10] = 10 }, own = 2 },
   { t = 172800, levels = { [10] = 10 }, own = 8 },
 })
-eq(fv, 1.5, "свои продажи учитываются")
-eq(fw, 0, "свои новые лоты не считаются конкурентами")
+eq(flo.sales, 1.5, "свои продажи учитываются")
+eq(flo.added, 0, "свои новые лоты не считаются конкурентами")
 
 -- учёт дохода
 local led = Calc.LedgerSummary({
@@ -255,15 +256,15 @@ local snapsP = {
   { t = 43200, levels = { [100] = 30, [104] = 20, [105] = 20 } },  -- продано 20 по 100, кто-то выставил 20 по 104
   { t = 86400, levels = { [100] = 10, [104] = 20, [105] = 20, [300] = 5 } },
 }
-local fv2, fw2, _, below = Calc.EstimateFlow(snapsP)
-eq(fv2, 40, "продажи по сканам")
-eq(fw2, 25, "все новые лоты")
-eq(below(104), 0, "дешевле 104 новых нет")
-eq(below(200), 20, "дешевле 200 — только лоты по 104")
--- удержание с учётом цены новых лотов
+local flP = Calc.EstimateFlow(snapsP)
+eq(flP.sales, 40, "продажи по сканам")
+eq(flP.added, 25, "все новые лоты")
+eq(flP.above, 25, "все выставлены дороже самой дешёвой")
+eq(flP.undercut, 0, "никто не подрезал")
+-- удержание: выставленные дороже самой дешёвой не мешают
 local lvX = Calc.Levels({ { price = 100, qty = 10 }, { price = 104, qty = 20 }, { price = 105, qty = 20 } })
 local sX = Calc.ForPrice(lvX, 104, { cut = 0.05 })
-local lX = Calc.Liquidity(sX, { salesPerDay = 40, refPrice = 100, elasticity = 1, inflowPerDay = 25, inflowAt = below })
+local lX = Calc.Liquidity(sX, { salesPerDay = 40, refPrice = 100, elasticity = 1, inflowPerDay = flP.undercut })
 eq(lX.fails, nil, "новые лоты дороже нашей цены не мешают")
 eq(lX.inflowPerDay, 0, "откупать нечего")
 -- если удержать нельзя, всё равно есть цифры
@@ -278,14 +279,12 @@ local snapsM = {
   { t = 0, levels = { [105] = 20 }, own = 10, ownMin = 104 },
   { t = 86400, levels = { [104] = 6, [105] = 20 }, own = 4, ownMin = 104 },
 }
-local _, _, _, _, match = Calc.EstimateFlow(snapsM)
-eq(match, 6, "6 чужих лотов в день по нашей цене")
+eq(Calc.EstimateFlow(snapsM).match, 6, "6 чужих лотов в день по нашей цене")
 local snapsN = {
   { t = 0, levels = { [100] = 5, [110] = 3 } },
   { t = 43200, levels = { [100] = 7, [110] = 3 } },
 }
-local _, _, _, _, match2 = Calc.EstimateFlow(snapsN)
-eq(match2, 4, "без своих лотов — по самой низкой цене")
+eq(Calc.EstimateFlow(snapsN).match, 4, "без своих лотов — по самой низкой цене")
 local sM = Calc.ForPrice(Calc.Levels({ { price = 90, qty = 20 } }), 100, { cut = 0.05 })
 local l0 = Calc.Liquidity(sM, { salesPerDay = 10, refPrice = 100, elasticity = 0, inflowPerDay = 0 })
 local lM = Calc.Liquidity(sM, { salesPerDay = 10, refPrice = 100, elasticity = 0, inflowPerDay = 0, matchPerDay = 5 })
@@ -323,18 +322,65 @@ eq(ideaA.rough, true, "без сканов идея грубая")
 eq(ideaA.verdict ~= "go", true, "без сканов не ставим «стоит»")
 eq(ideaA.price <= 10*G, true, "цена не выше той, что была за историю")
 -- со сканами: тот же движок, конкуренты по цене видны
-local ideaS = Calc.Idea(hist, with({ flow = { V = 10, W = 0, match = 0, inflowAt = function() return 0 end } }))
+local ideaS = Calc.Idea(hist, with({ flow = { sales = 10, undercut = 0, match = 0 } }))
 eq(ideaS and ideaS.rough, false, "со сканами идея точная")
 eq(ideaS and ideaS.verdict, "go", "со сканами может быть «стоит»")
-eq(Calc.Idea(hist, with({ flow = { V = 10, W = 0, match = 12, inflowAt = function() return 0 end } })), nil,
+eq(Calc.Idea(hist, with({ holdMode = true, flow = { sales = 10, undercut = 0, match = 12 } })), nil,
   "все встают по цене — идеи нет")
--- лоты по самой низкой цене не считаются «дешевле P»
-local _, _, _, belowN, matchN = Calc.EstimateFlow({
+-- новые лоты делятся относительно самой дешёвой цены
+local flN = Calc.EstimateFlow({
   { t = 0, levels = { [100] = 5, [110] = 3 } },
-  { t = 86400, levels = { [100] = 9, [105] = 2, [110] = 3 } },
+  { t = 86400, levels = { [99] = 2, [100] = 9, [105] = 2, [110] = 3 } },
 })
-eq(matchN, 4, "встали по самой низкой цене")
-eq(belowN(110), 2, "дешевле 110 — только лот по 105")
+eq(flN.match, 4, "встали по самой низкой цене")
+eq(flN.undercut, 2, "подрезали на 1м")
+eq(flN.above, 2, "лот по 105 — дороже самой дешёвой")
+eq(flN.depth, 0.01, "подрезали на 1%")
+-- после выкупа: вы стоите первым, продавцы встают на вашу цену или чуть ниже
+local flB = Calc.EstimateFlow({
+  { t = 0, levels = { [130] = 10 }, own = 50, ownMin = 120 },
+  { t = 86400, levels = { [119] = 3, [120] = 5, [130] = 10 }, own = 40, ownMin = 120 },
+})
+eq(flB.undercut, 3, "подрезали вашу цену")
+eq(flB.match, 5, "встали на вашу цену")
+eq(flB.sales, 10, "ваши продажи")
+-- подрезающих откупаем по их цене, а не по P-1
+local sD = Calc.ForPrice(Calc.Levels({ { price = 90, qty = 20 } }), 1000, { cut = 0.05 })
+local lD = Calc.Liquidity(sD, { salesPerDay = 10, refPrice = 1000, elasticity = 0, inflowPerDay = 2, undercutDepth = 0.05 })
+eq(lD.inflowPrice, 950, "подрезают на 5% — откупаем по 950")
+eq(lD.defendCost, math.floor(2 * lD.days * 950 + 0.5), "стоимость удержания")
+local vD = Calc.Verdict(sD, lD, { salesPerDay = 10, inflowPerDay = 2, matchPerDay = 3, refPrice = 1000, elasticity = 1 })
+eq(vD.maxHoldPrice, 2000, "предел удержания: продаж по цене не меньше подрезающих и вставших рядом")
+
+
+-- прогноз: выкупили, выставили по высшей цене, цену подрезают
+local function near(a, b, tol, msg) eq(a and math.abs(a - b) <= tol, true, msg .. " (" .. tostring(a) .. " ~ " .. tostring(b) .. ")") end
+local lvF = Calc.Levels({ { price = 100, qty = 50 }, { price = 150, qty = 100 } })
+local sF0 = Calc.ForPrice(lvF, 149, { cut = 0.05 })
+local f0 = Calc.Forecast(sF0, { salesPerDay = 10, refPrice = 149, elasticity = 1, decayPerDay = 0, newPerDay = 0, horizonDays = 7 })
+near(f0.days, 5, 0.06, "без подрезки 50 шт по 10/день — 5 дней")
+eq(f0.avgPrice, 149, "без подрезки продаём по своей цене")
+near(f0.profit, Calc.NetRevenue(149, 50, 0.05) - 5000, 2, "прибыль без подрезки")
+local fD = Calc.Forecast(sF0, { salesPerDay = 10, refPrice = 100, elasticity = 1, decayPerDay = 0.2, newPerDay = 5, horizonDays = 7 })
+eq(fD.avgPrice < 149 and fD.avgPrice >= 100, true, "с подрезкой средняя цена между обычной и своей")
+eq(fD.endPrice < 149, true, "цена опустилась")
+eq(fD.path[2].day, 1, "есть путь цены по дням")
+local fFast = Calc.Forecast(sF0, { salesPerDay = 10, refPrice = 100, elasticity = 1, decayPerDay = 3, newPerDay = 20, horizonDays = 7 })
+eq(Calc.ForecastVerdict(sF0, fFast, {}).code, "no", "цена падает мгновенно — выкуп по 100 не окупается")
+local fSlow = Calc.Forecast(sF0, { salesPerDay = 20, refPrice = 100, elasticity = 1, decayPerDay = 0.02, newPerDay = 2, horizonDays = 7 })
+eq(Calc.ForecastVerdict(sF0, fSlow, {}).code, "go", "медленная подрезка — стоит")
+eq(Calc.ForecastVerdict(sF0, fSlow, { budget = 1000 }).code, "no", "не хватает денег")
+eq(Calc.ForecastVerdict(sF0, fSlow, { decayUnknown = true }).code, "risky", "скорость падения неизвестна — риск")
+local fNever = Calc.Forecast(sF0, { salesPerDay = 0.1, refPrice = 100, elasticity = 1, decayPerDay = 0, newPerDay = 0, horizonDays = 7 })
+eq(fNever.fails, true, "за 60 дней не продать")
+eq(fNever.left > 0, true, "остаток посчитан")
+near(Calc.DecayFromHistory({ 100, 90, 95, 90 }), (math.log(100 / 90) + math.log(95 / 90)) / 3, 1e-9, "сползание по истории")
+eq(Calc.DecayFromHistory({ 100 }), nil, "мало истории")
+near(flN.decay, math.log(100 / 99), 1e-9, "сползание по сканам")
+local sgF = Calc.SuggestPrice(lvF, { forecast = true, cut = 0.05,
+  liq = { salesPerDay = 20, refPrice = 100, elasticity = 1, decayPerDay = 0.02, newPerDay = 2 }, verdict = {} })
+eq(sgF and sgF.price, 149, "по прогнозу выгодно выставить на 1м ниже следующего лота")
+eq(sgF and sgF.liq.forecast, true, "подбор по прогнозу")
 
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

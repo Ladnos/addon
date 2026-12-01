@@ -37,8 +37,7 @@ function Ideas.Run()
       local snaps = Data.Snapshots(id)
       opts.flow = nil
       if #snaps >= 2 then
-        local V, W, _, below, match = Calc.EstimateFlow(snaps)
-        if V then opts.flow = { V = V, W = W, inflowAt = below, match = match } end
+        opts.flow = Calc.EstimateFlow(snaps)
       end
       local ok, idea = pcall(Calc.Idea, Data.AuctionatorDays(id), opts)
       if ok and idea and idea.profit > 0 and idea.verdict ~= "no" then
