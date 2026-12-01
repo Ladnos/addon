@@ -245,7 +245,30 @@ local function detailLines(r)
       add(string.format("По этой же цене висит %d шт конкурентов: не выкупаем, они делят с вами покупателей, распродажа из-за них дольше. " ..
         "Забрать их можно, включив в «Настройках» «Выкупать и лоты по моей цене» (минус 5%% комиссии на каждой).", s.equalQty))
     end
-    if l and not l.fails then
+    if l and l.forecast then
+      add(string.format("Прогноз: выставляете по %s, самую низкую цену подрезают ~%.1f%% в день%s%s; " ..
+        "конкуренты добавляют ~%.1f шт/день; свои лоты перевыставляете по самой низкой цене раз в 12 ч.",
+        M(r.sell), (l.decayPerDay or 0) * 100, r.decaySource and (" (" .. r.decaySource .. ")") or "",
+        r.sell > r.refPrice and (", пока не дойдёт до обычной " .. M(r.refPrice)) or "", l.inflowPerDay))
+      if r.decayUnknown then
+        add("|cffffaa00Скорость падения цены неизвестна:|r нет сканов и истории цен. Впишите её в «Настройках» («Падение, %/день») или кликните товар на аукционе несколько раз с перерывом.")
+      end
+      local parts = {}
+      for _, pt in ipairs(l.path) do
+        if pt.day > 0 then parts[#parts + 1] = string.format("%d дн.: %s, осталось %d шт", pt.day, M(pt.price), math.floor(pt.left + 0.5)) end
+      end
+      if #parts > 0 then add("Цена ваших лотов и остаток: " .. table.concat(parts, "; ")) end
+      if l.fails then
+        add(string.format("|cffffaa00За 60 дней всё не продастся:|r останется ~%d шт, в прибыли они слиты по %s.", l.left, M(r.refPrice)))
+      else
+        add(string.format("Продастся за ~%.1f дн. (~%.1f шт/день), средняя цена продажи %s", l.days, l.ownSalesPerDay or 0, M(l.avgPrice)))
+      end
+      add(string.format("Сгорит депозитов на перевыставлениях: ~%s", M(l.lostDeposit)))
+      add(string.format("Прибыль: %s%s, ROI %s", M(l.profit),
+        l.profitPerDay and string.format(" (%s в день)", M(l.profitPerDay)) or "", pct(l.roi)))
+      add(string.format("Если через %d дн. слить остаток по рынку того дня: %s", l.horizon, M(l.stressProfit)))
+      add(string.format("Если сразу слить всё по %s: %s", M(r.refPrice), M(l.crashProfit)))
+    elseif l and not l.fails then
       add(string.format("Удержание цены: ~%s в день (~%.1f шт/день), за %.1f дн. — %s",
         M(v.dailyDefend), l.inflowPerDay, l.days, M(l.defendCost)))
       if (l.matchPerDay or 0) > 0 or s.equalQty > 0 then
@@ -286,7 +309,8 @@ local function variantLines(r)
   local lines = {}
   local function add(s) lines[#lines + 1] = s end
   add("|cffaaaaaaВыкупаем всё дешевле и ставим на 1м ниже следующего лота. Любую цену можно проверить в поле «Моя цена».|r")
-  add({ color = "|cffffd100", cols = { "Цена", "Выкуп, шт", "Вложения", "Удерж./день", "Прибыль", "ROI", "Дней", "Вердикт" } })
+  local fc = not r.holdMode
+  add({ color = "|cffffd100", cols = { "Цена", "Выкуп, шт", "Вложения", fc and "Ср. продажа" or "Удерж./день", "Прибыль", "ROI", "Дней", "Вердикт" } })
   local shown = 0
   for i, s in ipairs(r.scenarios or {}) do
     if s.sellSource ~= "none" then
@@ -294,12 +318,13 @@ local function variantLines(r)
       local v, l = s.verdict, s.liq
       local color = ({ go = "|cffffffff", risky = "|cffffaa00", no = "|cffff6666", unknown = "|cffaaaaaa" })[v.code]
       local held = l and not l.fails
+      local fcl = l and l.forecast
       add({ color = color, cols = {
         M(s.sell), tostring(s.qty), M(v.cashNeeded or s.investment),
-        v.dailyDefend and M(v.dailyDefend) or "—",
-        (l and l.fails) and (M(l.stressProfit) .. "*") or M(held and l.profit or s.profit),
-        (l and l.fails) and "—" or pct(held and l.roi or s.roi),
-        held and string.format("%.1f", l.days) or "—",
+        fcl and M(l.avgPrice) or (v.dailyDefend and M(v.dailyDefend) or "—"),
+        fcl and M(l.profit) or ((l and l.fails) and (M(l.stressProfit) .. "*") or M(held and l.profit or s.profit)),
+        fcl and pct(l.roi) or ((l and l.fails) and "—" or pct(held and l.roi or s.roi)),
+        fcl and (l.days and string.format("%.1f", l.days) or "60+") or (held and string.format("%.1f", l.days) or "—"),
         ({ go = "стоит", risky = "риск", no = "нет", unknown = "?" })[v.code],
       } })
       shown = shown + 1
@@ -307,8 +332,13 @@ local function variantLines(r)
   end
   if shown == 0 then add("Вариантов нет: на рынке один ценовой уровень.") end
   add("")
-  add("|cffaaaaaa* цену не удержать (новых лотов дешевле неё приходит не меньше, чем продаётся): прибыль, если держать " ..
-    (PerekupDB.horizon or 7) .. " дн. и слить остаток по обычной цене.|r")
+  if fc then
+    add("|cffaaaaaaПрибыль по прогнозу: цену подрезают, вы раз в 12 ч опускаетесь до самой низкой. «Ср. продажа» — средняя цена, " ..
+      "по которой реально уйдёт товар. «60+» — за 60 дней не продастся, остаток слит по обычной цене.|r")
+  else
+    add("|cffaaaaaa* цену не удержать (новых лотов дешевле неё приходит не меньше, чем продаётся): прибыль, если держать " ..
+      (PerekupDB.horizon or 7) .. " дн. и слить остаток по обычной цене.|r")
+  end
   return lines
 end
 
@@ -459,12 +489,17 @@ function UI.Refresh()
   -- главные цифры
   if r.s then
     setKpi(1, "Выкупить сейчас", string.format("%d шт за %s", r.s.qty, M(r.s.cost)))
-    setKpi(2, "Удержание в день", r.v.dailyDefend and M(r.v.dailyDefend) or "—")
+    if r.l and r.l.forecast then
+      setKpi(2, "Ср. цена продажи", M(r.l.avgPrice))
+    else
+      setKpi(2, "Удержание в день", r.v.dailyDefend and M(r.v.dailyDefend) or "—")
+    end
     setKpi(3, "Нужно всего", M(r.v.cashNeeded or r.s.investment))
     setKpi(4, r.dumped and "Прибыль, если слить" or "Прибыль", M(r.profit))
-    setKpi(5, "Срок и ROI", r.days and string.format("%.1f дн, %s", r.days, pct(r.roi)) or pct(r.roi))
+    setKpi(5, "Срок и ROI", r.days and string.format("%.1f дн, %s", r.days, pct(r.roi))
+      or ((r.l and r.l.forecast) and ("60+ дн, " .. pct(r.roi)) or pct(r.roi)))
   else
-    setKpi(1, "Выкупить сейчас"); setKpi(2, "Удержание в день"); setKpi(3, "Нужно всего")
+    setKpi(1, "Выкупить сейчас"); setKpi(2, r.holdMode and "Удержание в день" or "Ср. цена продажи"); setKpi(3, "Нужно всего")
     setKpi(4, "Прибыль"); setKpi(5, "Срок и ROI")
   end
 
@@ -542,6 +577,7 @@ local function BuildSettings(parent)
   field("ownCost", "Мои лоты стоят мне", 362, -162, 100, "Во сколько вам обошлась одна штука, которую вы уже выставили. Пусто — сколько вы выручили бы по обычной цене.", money, M)
   field("manualQty", "Купить шт", 0, -162, 80, "Сколько штук купить, если аукцион не сканировали.", num, fmt)
   field("manualBuyPrice", "по цене", 110, -162, 100, "Цена закупки за штуку. Пусто — мин. цена Auctionator.", money, M)
+  field("decayPerDay", "Падение, %/день", 480, -162, 60, "Как быстро после выкупа подрезают самую низкую цену, % в день. Пусто — по вашим сканам или по истории Auctionator.", percent, fmtPct)
   local clear = Button(p, "Забыть скан", 120, function()
     state.lots, state.lotsSource = nil, nil
     UI.Refresh()
@@ -586,6 +622,9 @@ local function BuildSettings(parent)
   Tooltip(cbE, "Выключено: лоты конкурентов ровно по вашей цене не выкупаются, они продаются вместе с вашими и удлиняют распродажу. " ..
     "Включено: выкупаются, но вы платите за них вашу цену и теряете 5% комиссии при перепродаже.")
   fields[#fields + 1] = cbE
+  local cbH = check("holdMode", "Старый расчёт: держать цену", 400, -334, true)
+  Tooltip(cbH, "Выключено (по умолчанию): прогноз — цену подрезают, она сползает к обычной, вы раз в 12 ч опускаетесь до самой низкой. " ..
+    "Включено: вы держите цену и откупаете всех, кто ставит дешевле.")
 
   p.load = function() for _, f in ipairs(fields) do f.load() end end
   p:SetScript("OnShow", p.load)

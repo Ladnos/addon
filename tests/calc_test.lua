@@ -325,7 +325,7 @@ eq(ideaA.price <= 10*G, true, "цена не выше той, что была з
 local ideaS = Calc.Idea(hist, with({ flow = { sales = 10, undercut = 0, match = 0 } }))
 eq(ideaS and ideaS.rough, false, "со сканами идея точная")
 eq(ideaS and ideaS.verdict, "go", "со сканами может быть «стоит»")
-eq(Calc.Idea(hist, with({ flow = { sales = 10, undercut = 0, match = 12 } })), nil,
+eq(Calc.Idea(hist, with({ holdMode = true, flow = { sales = 10, undercut = 0, match = 12 } })), nil,
   "все встают по цене — идеи нет")
 -- новые лоты делятся относительно самой дешёвой цены
 local flN = Calc.EstimateFlow({
@@ -351,6 +351,36 @@ eq(lD.inflowPrice, 950, "подрезают на 5% — откупаем по 95
 eq(lD.defendCost, math.floor(2 * lD.days * 950 + 0.5), "стоимость удержания")
 local vD = Calc.Verdict(sD, lD, { salesPerDay = 10, inflowPerDay = 2, matchPerDay = 3, refPrice = 1000, elasticity = 1 })
 eq(vD.maxHoldPrice, 2000, "предел удержания: продаж по цене не меньше подрезающих и вставших рядом")
+
+
+-- прогноз: выкупили, выставили по высшей цене, цену подрезают
+local function near(a, b, tol, msg) eq(a and math.abs(a - b) <= tol, true, msg .. " (" .. tostring(a) .. " ~ " .. tostring(b) .. ")") end
+local lvF = Calc.Levels({ { price = 100, qty = 50 }, { price = 150, qty = 100 } })
+local sF0 = Calc.ForPrice(lvF, 149, { cut = 0.05 })
+local f0 = Calc.Forecast(sF0, { salesPerDay = 10, refPrice = 149, elasticity = 1, decayPerDay = 0, newPerDay = 0, horizonDays = 7 })
+near(f0.days, 5, 0.06, "без подрезки 50 шт по 10/день — 5 дней")
+eq(f0.avgPrice, 149, "без подрезки продаём по своей цене")
+near(f0.profit, Calc.NetRevenue(149, 50, 0.05) - 5000, 2, "прибыль без подрезки")
+local fD = Calc.Forecast(sF0, { salesPerDay = 10, refPrice = 100, elasticity = 1, decayPerDay = 0.2, newPerDay = 5, horizonDays = 7 })
+eq(fD.avgPrice < 149 and fD.avgPrice >= 100, true, "с подрезкой средняя цена между обычной и своей")
+eq(fD.endPrice < 149, true, "цена опустилась")
+eq(fD.path[2].day, 1, "есть путь цены по дням")
+local fFast = Calc.Forecast(sF0, { salesPerDay = 10, refPrice = 100, elasticity = 1, decayPerDay = 3, newPerDay = 20, horizonDays = 7 })
+eq(Calc.ForecastVerdict(sF0, fFast, {}).code, "no", "цена падает мгновенно — выкуп по 100 не окупается")
+local fSlow = Calc.Forecast(sF0, { salesPerDay = 20, refPrice = 100, elasticity = 1, decayPerDay = 0.02, newPerDay = 2, horizonDays = 7 })
+eq(Calc.ForecastVerdict(sF0, fSlow, {}).code, "go", "медленная подрезка — стоит")
+eq(Calc.ForecastVerdict(sF0, fSlow, { budget = 1000 }).code, "no", "не хватает денег")
+eq(Calc.ForecastVerdict(sF0, fSlow, { decayUnknown = true }).code, "risky", "скорость падения неизвестна — риск")
+local fNever = Calc.Forecast(sF0, { salesPerDay = 0.1, refPrice = 100, elasticity = 1, decayPerDay = 0, newPerDay = 0, horizonDays = 7 })
+eq(fNever.fails, true, "за 60 дней не продать")
+eq(fNever.left > 0, true, "остаток посчитан")
+near(Calc.DecayFromHistory({ 100, 90, 95, 90 }), (math.log(100 / 90) + math.log(95 / 90)) / 3, 1e-9, "сползание по истории")
+eq(Calc.DecayFromHistory({ 100 }), nil, "мало истории")
+near(flN.decay, math.log(100 / 99), 1e-9, "сползание по сканам")
+local sgF = Calc.SuggestPrice(lvF, { forecast = true, cut = 0.05,
+  liq = { salesPerDay = 20, refPrice = 100, elasticity = 1, decayPerDay = 0.02, newPerDay = 2 }, verdict = {} })
+eq(sgF and sgF.price, 149, "по прогнозу выгодно выставить на 1м ниже следующего лота")
+eq(sgF and sgF.liq.forecast, true, "подбор по прогнозу")
 
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

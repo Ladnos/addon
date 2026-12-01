@@ -114,18 +114,42 @@ function Model.Compute()
     inflowUnknown = r.inflowUnknown, matchPerDay = r.M, buyEqual = db.buyEqual == true,
   }
 
+  -- Режим по умолчанию — прогноз: выкупили, выставили по высшей цене, цену подрезают, она сползает.
+  -- Старый расчёт с удержанием цены — галкой в настройках.
+  r.holdMode = db.holdMode == true
+  if db.decayPerDay then
+    r.decay, r.decaySource = db.decayPerDay, "вручную"
+  elseif flow then
+    r.decay, r.decaySource = flow.decay, string.format("по вашим сканам за %.0f ч", flow.hours)
+  else
+    local hp = {}
+    for _, d in ipairs(Data.AuctionatorDays(state.itemID)) do hp[#hp + 1] = d.price end
+    r.decay = Calc.DecayFromHistory(hp)
+    r.decaySource = r.decay and string.format("по истории Auctionator за %d дн.", #hp) or nil
+  end
+  r.decayUnknown = r.decay == nil
+  r.newPerDay = r.W + (flow and r.M or 0)
+  if not r.holdMode then
+    liqParams.decayPerDay = r.decay or 0
+    liqParams.newPerDay = r.newPerDay
+    liqParams.floorPrice = r.refPrice
+    verdictOpts = { budget = r.budget, minRoi = db.minRoi or 0, decayUnknown = r.decayUnknown }
+  end
+  local liqFn = r.holdMode and Calc.Liquidity or Calc.Forecast
+  local verdictFn = r.holdMode and Calc.Verdict or Calc.ForecastVerdict
+
   -- варианты цены (на 1м ниже следующего лота)
   r.scenarios = Calc.AllScenarios(levels, { cut = cut, depositPerUnit = deposit, budget = r.budget,
     ownQty = own.ownQty, ownCost = own.ownCost })
   for _, s in ipairs(r.scenarios) do
-    s.liq = Calc.Liquidity(s, liqParams)
-    if s.sellSource ~= "none" then s.verdict = Calc.Verdict(s, s.liq, verdictOpts) end
+    s.liq = liqFn(s, liqParams)
+    if s.sellSource ~= "none" then s.verdict = verdictFn(s, s.liq, verdictOpts) end
   end
 
   -- подбор цены
   r.sug = Calc.SuggestPrice(levels, {
     cut = cut, depositPerUnit = deposit, budget = r.budget, liq = liqParams, verdict = verdictOpts,
-    ownQty = own.ownQty, ownCost = own.ownCost, buyEqual = r.buyEqual,
+    ownQty = own.ownQty, ownCost = own.ownCost, buyEqual = r.buyEqual, forecast = not r.holdMode,
   })
   if state.manualSell then
     r.sell, r.suggested = state.manualSell, false
@@ -136,10 +160,13 @@ function Model.Compute()
   if r.sell then
     r.s = Calc.ForPrice(levels, r.sell, { cut = cut, depositPerUnit = deposit, budget = r.budget,
       ownQty = own.ownQty, ownCost = own.ownCost, buyEqual = r.buyEqual })
-    r.l = Calc.Liquidity(r.s, liqParams)
-    r.v = Calc.Verdict(r.s, r.l, verdictOpts)
+    r.l = liqFn(r.s, liqParams)
+    r.v = verdictFn(r.s, r.l, verdictOpts)
     -- прибыль для показа: с удержанием, если его можно посчитать
-    if r.l and not r.l.fails then
+    if r.l and r.l.forecast then
+      -- прогноз: прибыль уже с учётом сползания цены (и слива остатка, если за 60 дней не продастся)
+      r.profit, r.days, r.roi, r.dumped = r.l.profit, r.l.days, r.l.roi, r.l.fails
+    elseif r.l and not r.l.fails then
       r.profit, r.days, r.roi = r.l.profit, r.l.days, r.l.roi
     elseif r.l and r.l.fails then
       -- удержать нельзя: показываем, что будет, если держать горизонт и слить остаток
@@ -168,6 +195,12 @@ function Model.ShortReason(r)
     return "Аддон не нашёл цену, при которой выкуп окупается. Впишите свою цену, чтобы проверить её."
   end
   if r.v.code == "go" or r.v.code == "risky" then
+    if r.suggested and r.sug and r.l and r.l.forecast then
+      local why = string.format("Самая прибыльная цена по прогнозу: средняя продажа %s, %s",
+        Calc.FormatMoney(r.l.avgPrice), r.l.days and string.format("распродажа ~%.1f дн.", r.l.days) or "за 60 дней не продастся")
+      if r.v.code == "risky" and r.v.reasons[1] then why = why .. ". Риск: " .. r.v.reasons[1] end
+      return why
+    end
     if r.suggested and r.sug then
       local why = r.l and not r.l.fails
         and string.format("Самая прибыльная удерживаемая цена: продаж %.1f/день против %.1f новых лотов", r.l.salesPerDay, r.l.inflowPerDay)
@@ -188,6 +221,6 @@ function Model.IdeaOptions()
     cut = db.cut or 0.05, budget = Calc.Budget(Data.PlayerMoney(), db.spendCap), minRoi = db.minRoi or 0,
     elasticity = db.elasticity or 1, horizonDays = db.horizon or 7, durationDays = durDays,
     minSales = db.ideaMinSales or 2, minQty = db.ideaMinQty or 3, minProfit = db.ideaMinProfit,
-    maxCost = db.ideaMaxCost, maxDays = db.ideaMaxDays, onlyGo = db.ideaOnlyGo == true,
+    maxCost = db.ideaMaxCost, maxDays = db.ideaMaxDays, onlyGo = db.ideaOnlyGo == true, holdMode = db.holdMode == true,
   }
 end

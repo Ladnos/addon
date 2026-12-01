@@ -283,10 +283,10 @@ end
 --   match    — ровно по ней: не выкупаем, делят с вами покупателей;
 --   above    — дороже: пока висят ваши, не продаются.
 -- Когда вы выкупили всё дешёвое и стоите первым, те же продавцы встанут на вашу цену или чуть ниже.
--- Возвращает { sales =, added =, hours =, undercut =, match =, above =, depth = } (штук в день) или nil.
+-- Возвращает { sales =, added =, hours =, undercut =, match =, above =, depth =, decay = } (штук в день) или nil.
 function Calc.EstimateFlow(snaps)
   local sold, added, seconds = 0, 0, 0
-  local under, matched, above, depthSum = 0, 0, 0, 0
+  local under, matched, above, depthSum, drop = 0, 0, 0, 0, 0
   for i = 2, #(snaps or {}) do
     local a, b = snaps[i - 1], snaps[i]
     local dt = (b.t or 0) - (a.t or 0)
@@ -300,19 +300,24 @@ function Calc.EstimateFlow(snaps)
       end
       for p in pairs(b.levels) do prices[p] = true end
       local u, m, ab, dsum = 0, 0, 0, 0
+      local minNew
       for p in pairs(prices) do
         local diff = (b.levels[p] or 0) - (a.levels[p] or 0)
         if diff < 0 then down = down - diff
         elseif diff > 0 then
           up = up + diff
           if not floorA or p == floorA then m = m + diff
-          elseif p < floorA then u = u + diff; dsum = dsum + diff * (floorA - p) / floorA
+          elseif p < floorA then
+            u = u + diff; dsum = dsum + diff * (floorA - p) / floorA
+            if not minNew or p < minNew then minNew = p end
           else ab = ab + diff end
         end
       end
       local selfBuyout = dt < 3600 and totalA > 0 and down > 0.4 * totalA
       if not selfBuyout then
         under, matched, above, depthSum = under + u, matched + m, above + ab, depthSum + dsum
+        -- насколько опустилась самая низкая цена из-за подрезки
+        if minNew and floorA then drop = drop + math.log(floorA / minNew) end
         -- ваши проданные штуки — тоже продажи рынка; ваши новые лоты — не конкуренты
         local ownDown = math.max(0, (a.own or 0) - (b.own or 0))
         sold, added, seconds = sold + down + ownDown, added + up, seconds + dt
@@ -325,6 +330,7 @@ function Calc.EstimateFlow(snaps)
     sales = sold / days, added = added / days, hours = seconds / 3600,
     undercut = under / days, match = matched / days, above = above / days,
     depth = under > 0 and depthSum / under or 0,
+    decay = drop / days,  -- скорость сползания самой низкой цены из-за подрезки, доля в день
   }
 end
 
@@ -455,6 +461,179 @@ function Calc.Verdict(s, l, opts)
   return v
 end
 
+-- ---------- прогноз: выкупили, выставили по высшей цене, цену подрезают ----------
+--
+-- Сценарий: выкупаем всё дешевле S и выставляем по S. Цену никто не держит: продавцы ставят новые лоты
+-- от самой дешёвой цены, чаще чуть ниже, и самая низкая цена на аукционе сползает к обычной.
+-- Мы раз в repriceDays перевыставляем свои лоты по самой низкой цене (сгорает депозит).
+-- Покупатели берут самое дешёвое; по одной цене продажи делятся пропорционально количеству.
+--
+-- Модель цены: market(t) = max(floor, S * exp(-decay * t)), floor — обычная цена P0 (ниже неё подрезать
+-- продавцам невыгодно, и до выкупа рынок стоял там). decay — скорость сползания (доля в день, по сканам
+-- или по истории Auctionator). Конкуренты добавляют newPerDay штук в день по market(t).
+-- Продажи в день по цене p: V0 * (P0 / p)^e.
+--
+-- p: salesPerDay (V0), refPrice (P0), elasticity, cut, depositPerUnit, durationDays, horizonDays (H),
+--    decayPerDay, newPerDay (подрезают + встают рядом), floorPrice (по умолчанию P0),
+--    repriceDays (0.5), maxDays (60).
+-- Возвращает таблицу в тех же полях, что Calc.Liquidity (days, profit, roi, stressProfit, crashProfit,
+-- fails, salesPerDay, ...), плюс avgPrice, endPrice, path = { {day, price, left}, ... }, soldByH.
+function Calc.Forecast(s, p)
+  local V0 = tonumber(p.salesPerDay)
+  local Q = s.sellQty or s.qty
+  if not V0 or V0 <= 0 or not Q or Q <= 0 or s.sellSource == "none" then return nil end
+  local cut = p.cut or 0.05
+  local S = s.sell
+  local P0 = p.refPrice or S
+  local e = p.elasticity or 1
+  local floorP = math.min(p.floorPrice or P0, S)
+  local decay = p.decayPerDay or 0
+  local N = p.newPerDay or 0
+  local dep = p.depositPerUnit or 0
+  local H = p.horizonDays or 7
+  local rd = p.repriceDays or 0.5
+  local d = p.durationDays or 2
+  local maxDays = p.maxDays or 60
+  local ownValue = s.ownValue or 0
+
+  local function market(t) return math.max(floorP, S * math.exp(-decay * t)) end
+  local function demand(price) return V0 * (P0 / price) ^ e end
+
+  local dt = 0.05
+  local t, price = 0, S
+  local ours, comp = Q, s.equalQty or 0
+  local revenue, lost, sold, compSold = 0, 0, 0, 0
+  local nextReprice, nextExpire = rd, d
+  local soldByH, revenueByH, leftH, priceH
+  local path = { { day = 0, price = S, left = Q } }
+  local marks = { 1, 3, 7, 14, 30 }
+  local mi = 1
+  while ours > 1e-6 and t < maxDays do
+    local m = market(t)
+    -- раз в repriceDays опускаем свои лоты до самой низкой цены (депозит за них сгорает)
+    if t >= nextReprice then
+      nextReprice = nextReprice + rd
+      if m < price - 0.5 then
+        price = floor(m + 0.5)
+        lost = lost + dep * ours
+        nextExpire = t + d
+      end
+    end
+    if t >= nextExpire then lost = lost + dep * ours; nextExpire = t + d end
+    comp = comp + N * dt
+    local low = math.min(m, price)
+    local buy = demand(low) * dt
+    -- конкуренты по цене ниже нашей продаются первыми
+    if m < price - 0.5 then
+      local c = math.min(comp, buy); comp = comp - c; compSold = compSold + c; buy = buy - c
+      if buy > 0 then buy = buy * (demand(price) / demand(low)) end
+    end
+    if buy > 0 then
+      local share = (ours + comp) > 0 and ours / (ours + comp) or 1
+      local mine = math.min(ours, buy * share)
+      local theirs = math.min(comp, buy - mine)
+      ours, comp = ours - mine, comp - theirs
+      sold, compSold = sold + mine, compSold + theirs
+      revenue = revenue + mine * price * (1 - cut)
+    end
+    t = t + dt
+    if not soldByH and t >= H then soldByH, revenueByH, leftH, priceH = sold, revenue, ours, market(t) end
+    if marks[mi] and t >= marks[mi] then
+      path[#path + 1] = { day = marks[mi], price = price, left = ours }
+      mi = mi + 1
+    end
+  end
+
+  local r = { forecast = true, horizon = H, salesPerDay = demand(S), inflowPerDay = N, matchPerDay = 0,
+    decayPerDay = decay, path = path, lostDeposit = floor(lost + 0.5), defendCost = 0, defendUnits = 0,
+    equalQty = s.equalQty or 0 }
+  r.revenue = floor(revenue + 0.5)
+  r.avgPrice = sold > 0 and floor(revenue / (1 - cut) / sold + 0.5) or S
+  r.endPrice = price
+  r.peakCapital = s.investment
+  r.crashProfit = Calc.NetRevenue(P0, Q, cut) - s.cost - ownValue
+  if ours > 1e-6 then
+    -- за maxDays не продали: остаток сливаем по обычной цене
+    r.fails = true
+    r.left = floor(ours + 0.5)
+    r.days = nil
+    r.profit = r.revenue + Calc.NetRevenue(floorP, r.left, cut) - s.cost - ownValue - r.lostDeposit
+  else
+    r.days = t
+    r.profit = r.revenue - s.cost - ownValue - r.lostDeposit
+  end
+  r.ownSalesPerDay = (r.days and r.days > 0) and Q / r.days or nil
+  r.profitPerDay = (r.days and r.days > 0) and r.profit / r.days or nil
+  local base = s.investment + ownValue
+  r.roi = base > 0 and r.profit / base or 0
+  -- стресс: на день H остаток сливаем по рыночной цене того дня
+  if soldByH and leftH > 1e-6 then
+    r.soldByH = floor(soldByH + 0.5)
+    r.stressProfit = floor(revenueByH + leftH * priceH * (1 - cut) + 0.5) - s.cost - ownValue - r.lostDeposit
+  else
+    r.soldByH = Q
+    r.stressProfit = r.profit
+  end
+  return r
+end
+
+-- Вердикт по прогнозу. opts: budget, minRoi, decayUnknown, newUnknown.
+function Calc.ForecastVerdict(s, l, opts)
+  opts = opts or {}
+  local v = { reasons = {} }
+  local function why(t) v.reasons[#v.reasons + 1] = t end
+  local no, risky = false, false
+  v.cashNeeded = s.investment
+  if s.qty == 0 and (s.ownQty or 0) == 0 then why("дешевле этой цены лотов нет — выкупать нечего") end
+  if l then
+    if l.profit <= 0 then
+      no = true
+      why(string.format("цена сползёт раньше, чем продастся: средняя цена продажи ~%s, выкуп в среднем %s",
+        Calc.FormatMoney(l.avgPrice), Calc.FormatMoney(s.avgBuy or 0)))
+    elseif l.roi < (opts.minRoi or 0) then
+      no = true; why("доходность ниже заданного минимума")
+    end
+    if l.fails then
+      risky = true; why("за 60 дней всё не продастся — остаток придётся слить")
+    elseif l.days > l.horizon then
+      risky = true
+      why(string.format("распродажа займёт ~%.0f дн., дольше горизонта %d дн.", l.days, l.horizon))
+    end
+    if not no and l.stressProfit < 0 then
+      risky = true; why("если через горизонт слить остаток по рынку — будет убыток")
+    end
+    if opts.decayUnknown then
+      risky = true; why("неизвестно, как быстро подрезают: нет сканов и истории цен")
+    end
+  elseif s.profit <= 0 then
+    no = true; why("продажа по этой цене не окупает выкуп")
+  end
+  if opts.budget and opts.budget > 0 and v.cashNeeded > opts.budget then
+    no = true
+    why("не хватает денег: нужно " .. Calc.FormatMoney(v.cashNeeded) .. ", доступно " .. Calc.FormatMoney(opts.budget))
+  end
+  if no then v.code = "no"
+  elseif not l then v.code = "unknown"; why("нет данных о продажах в день — прогноз не построить")
+  elseif risky then v.code = "risky"
+  else v.code = "go" end
+  return v
+end
+
+-- Скорость сползания самой низкой цены по дневной истории Auctionator (доля в день):
+-- среднее по дням падения минимальной цены (рост не считаем — его дают выкупы и пустой рынок).
+function Calc.DecayFromHistory(prices)
+  local sum, n = 0, 0
+  for i = 2, #(prices or {}) do
+    local a, b = prices[i - 1], prices[i]
+    if type(a) == "number" and type(b) == "number" and a > 0 and b > 0 then
+      n = n + 1
+      if b < a then sum = sum + math.log(a / b) end
+    end
+  end
+  if n == 0 then return nil end
+  return sum / n
+end
+
 -- Округлить цену до "человеческой": от 1з — до серебра, от 100з — до золота.
 local function nicePrice(p)
   if p >= 1000000 then return floor(p / 10000) * 10000 end
@@ -473,10 +652,13 @@ function Calc.SuggestPrice(levels, o)
   if not levels or #levels == 0 then return nil end
   o = o or {}
   local lp, vp = o.liq or {}, o.verdict or {}
+  -- o.forecast: считать по прогнозу сползания цены (Calc.Forecast), иначе по удержанию (Calc.Liquidity)
+  local liqFn = o.forecast and Calc.Forecast or Calc.Liquidity
+  local verdictFn = o.forecast and Calc.ForecastVerdict or Calc.Verdict
   local low = levels[1].price + 1
   local high = math.max(levels[#levels].price, lp.refPrice or 0)
   local holdW = lp.inflowPerDay and (lp.inflowPerDay + (lp.buyEqual and 0 or (lp.matchPerDay or 0)))
-  local maxHold = Calc.MaxHoldPrice(lp.salesPerDay, holdW, lp.refPrice, lp.elasticity)
+  local maxHold = not o.forecast and Calc.MaxHoldPrice(lp.salesPerDay, holdW, lp.refPrice, lp.elasticity) or nil
   if maxHold and maxHold > 0 then high = math.max(high, math.min(maxHold, high * 2))
   elseif maxHold ~= 0 then high = high * 2 end
   if o.maxPrice and o.maxPrice >= low then high = math.min(high, o.maxPrice) end
@@ -500,8 +682,8 @@ function Calc.SuggestPrice(levels, o)
     local sc = Calc.ForPrice(levels, P, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget,
       ownQty = o.ownQty, ownCost = o.ownCost, buyEqual = o.buyEqual })
     if sc.qty > 0 or (sc.ownQty or 0) > 0 then
-      local l = Calc.Liquidity(sc, lp)
-      local v = Calc.Verdict(sc, l, vp)
+      local l = liqFn(sc, lp)
+      local v = verdictFn(sc, l, vp)
       local profit = (l and not l.fails) and l.profit or sc.profit
       local r = rank[v.code]
       -- запасной вариант: наименее плохая цена, чтобы всегда показать цифры
@@ -520,7 +702,9 @@ function Calc.SuggestPrice(levels, o)
   if not best then
     if not fallback then return nil end
     local f = fallback
-    if f.liq and f.liq.fails then
+    if o.forecast then
+      f.reason = "выгодной цены нет: при любой цене она сползёт раньше, чем товар продастся. Показана наименее убыточная"
+    elseif f.liq and f.liq.fails then
       f.reason = string.format("выгодной цены нет: подрезающих и встающих рядом (%.1f/день) не меньше, чем продаётся по любой цене (%.1f/день). " ..
         "Показана наименее убыточная цена: держать %d дн. и слить остаток", f.liq.inflowPerDay + (f.liq.matchPerDay or 0), f.liq.salesPerDay, f.liq.horizon)
     else
@@ -531,7 +715,10 @@ function Calc.SuggestPrice(levels, o)
 
   local s, l = best.scenario, best.liq
   local parts = {}
-  if l and not l.fails then
+  if l and l.forecast then
+    parts[#parts + 1] = string.format("самая прибыльная по прогнозу: продастся за ~%s, средняя цена продажи %s",
+      l.days and string.format("%.1f дн.", l.days) or "60+ дн.", Calc.FormatMoney(l.avgPrice))
+  elseif l and not l.fails then
     parts[#parts + 1] = string.format("самая прибыльная цена, которую можно удержать: продажи %.1f шт/день, подрезают %.1f, встают рядом %.1f",
       l.salesPerDay, l.inflowPerDay, l.matchPerDay or 0)
     if best.verdict.maxHoldPrice and best.verdict.maxHoldPrice > 0 then
@@ -593,6 +780,8 @@ function Calc.Idea(days, o)
     salesPerDay = V, refPrice = P0, elasticity = o.elasticity or 1, inflowPerDay = W,
     durationDays = o.durationDays or 2, depositPerUnit = o.depositPerUnit or 0,
     horizonDays = o.horizonDays or 7, cut = o.cut or 0.05, matchPerDay = M, undercutDepth = depth,
+    -- для прогноза: как быстро сползает цена и сколько лотов добавляют конкуренты
+    decayPerDay = (flow and flow.decay) or Calc.DecayFromHistory(prices) or 0, newPerDay = W + M, floorPrice = P0,
   }
   local ver = {
     budget = o.budget, minRoi = o.minRoi or 0, cut = o.cut or 0.05,
@@ -601,7 +790,7 @@ function Calc.Idea(days, o)
   }
   -- дороже, чем товар когда-либо стоил за историю, не предлагаем: такую цену рынок не проверял
   local sug = Calc.SuggestPrice(levels, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget, liq = liq, verdict = ver,
-    maxPrice = math.max(maxSeen, cur) })
+    maxPrice = math.max(maxSeen, cur), forecast = not o.holdMode })
   if not sug or sug.noGood then return nil end
   local cost = sug.scenario.cost
   local sellDays = sug.liq and sug.liq.days

@@ -85,8 +85,12 @@ function AHPanel.Refresh()
   if r.s then
     panel.price:SetText("Цена: |cffffffff" .. M(r.sell) .. "|r" .. (r.suggested and " (подбор)" or ""))
     panel.lines[1]:SetText(string.format("Выкуп: %d шт за %s", r.s.qty, M(r.s.cost)))
-    panel.lines[2]:SetText("Удержание: " .. (r.v.dailyDefend and (M(r.v.dailyDefend) .. "/день") or "—"))
-    panel.lines[3]:SetText("Прибыль: " .. ((r.l and r.l.fails) and "—" or M(r.profit)) ..
+    if r.l and r.l.forecast then
+      panel.lines[2]:SetText("Ср. цена продажи: " .. M(r.l.avgPrice))
+    else
+      panel.lines[2]:SetText("Удержание: " .. (r.v.dailyDefend and (M(r.v.dailyDefend) .. "/день") or "—"))
+    end
+    panel.lines[3]:SetText("Прибыль: " .. ((r.l and r.l.fails and not r.l.forecast) and "—" or M(r.profit)) ..
       (r.days and string.format(" за %.1f дн.", r.days) or ""))
     panel.lines[4]:SetText("Нужно всего: " .. M(r.v.cashNeeded or r.s.investment) ..
       (r.ownQty > 0 and string.format(", ваших %d шт", r.ownQty) or ""))
