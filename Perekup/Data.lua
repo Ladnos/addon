@@ -338,7 +338,7 @@ function Data.SalesEstimate(itemID, link)
   local flow = ns.Calc.EstimateFlow(Data.Snapshots(itemID))
   local histV, histDays, histW = ns.Calc.SalesFromAvailability(Data.AuctionatorAvailabilitySeries(itemID, link))
   local snapSrc = flow and string.format("по вашим сканам за %.0f ч", flow.hours)
-  local histSrc = histDays and string.format("по истории Auctionator за %d дн., нижняя оценка", histDays)
+  local histSrc = histDays and string.format("по истории Auctionator за %d дн., может быть завышено: снятые и истёкшие лоты не отличить от проданных", histDays)
   local V, srcV
   local tsm = Data.TSMSales(itemID)
   if tsm then V, srcV = tsm, "TSM, регион"

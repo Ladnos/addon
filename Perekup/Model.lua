@@ -132,7 +132,10 @@ function Model.Compute()
   if not r.holdMode then
     liqParams.decayPerDay = r.decay or 0
     liqParams.newPerDay = r.newPerDay
-    liqParams.floorPrice = r.refPrice
+    -- после выкупа цена сползает обратно туда, где рынок стоял до вас: к самой дешёвой цене сейчас
+    -- (или к обычной, если она ниже)
+    liqParams.floorPrice = math.min(r.refPrice, levels[1].price)
+    r.floorPrice = liqParams.floorPrice
     verdictOpts = { budget = r.budget, minRoi = db.minRoi or 0, decayUnknown = r.decayUnknown }
   end
   local liqFn = r.holdMode and Calc.Liquidity or Calc.Forecast

@@ -249,7 +249,7 @@ local function detailLines(r)
       add(string.format("Прогноз: выставляете по %s, самую низкую цену подрезают ~%.1f%% в день%s%s; " ..
         "конкуренты добавляют ~%.1f шт/день; свои лоты перевыставляете по самой низкой цене раз в 12 ч.",
         M(r.sell), (l.decayPerDay or 0) * 100, r.decaySource and (" (" .. r.decaySource .. ")") or "",
-        r.sell > r.refPrice and (", пока не дойдёт до обычной " .. M(r.refPrice)) or "", l.inflowPerDay))
+        (r.floorPrice and r.sell > r.floorPrice) and (", пока не вернётся к цене до выкупа " .. M(r.floorPrice)) or ", но ниже неё не опустится", l.inflowPerDay))
       if r.decayUnknown then
         add("|cffffaa00Скорость падения цены неизвестна:|r нет сканов и истории цен. Впишите её в «Настройках» («Падение, %/день») или кликните товар на аукционе несколько раз с перерывом.")
       end
@@ -381,10 +381,13 @@ local function ideaLines()
     local vtext = ({ go = "стоит", check = "проверить", risky = "риск", unknown = "?", no = "нет" })[verdict] or ""
     if c then vtext = vtext .. " (скан)" end
     add({ color = color, x = IDEA_X, cols = {
-      name or ("item:" .. it.itemID), M(it.current), M(it.median), string.format("%.1f", it.salesPerDay),
+      name or ("item:" .. it.itemID), M(c and c.current or it.current), M(c and c.median or it.median),
+      string.format("%.1f", c and c.salesPerDay or it.salesPerDay),
       M(c and c.price or it.price), M(c and c.profit or it.profit), vtext,
     },
-      tooltip = (c and "Проверено сканом: вердикт и цифры из подробного расчёта. " or "") ..
+      tooltip = (c and string.format("Проверено сканом в %s: все цифры строки — из «Подробно» (выкуп %d шт за %s, ROI %s%s). %s",
+        c.time and date("%H:%M", c.time) or "?", c.qty or 0, M(c.cost or 0), pct(c.roi or 0),
+        c.days and string.format(", распродажа ~%.1f дн.", c.days) or "", c.reason and ("Причина: " .. c.reason .. ". ") or "") or "") ..
         (it.rough and not c and "Оценка только по истории Auctionator: не видно, сколько конкурентов встаёт по вашей цене. Нажмите, чтобы проверить сканом. " or "") ..
         string.format("Сейчас на аукционе ~%d шт, выкуп ~ %s. Продаж %.1f/день, новых лотов ~ %.1f/день%s. Клик — открыть подробный расчёт.",
         it.qty, M(it.cost), it.salesPerDay, it.inflowPerDay or 0,
@@ -480,7 +483,7 @@ function UI.Refresh()
     frame.verdict:SetText(Model.VerdictText[code])
     frame.verdict:SetTextColor(unpack(Model.VerdictColor[code]))
     frame.priceLine:SetText(string.format("Цена |cffffffff%s|r — %s", M(r.sell),
-      (r.suggested and r.sug and r.sug.noGood) and "наименее убыточная, выгодной нет"
+      (r.suggested and r.sug and r.sug.noGood) and ((r.sug.profit or 0) > 0 and "прибыльная, но не проходит ваши условия" or "наименее убыточная, выгодной нет")
       or (r.suggested and "предложена аддоном" or "ваша")))
     frame.reason:SetText(Model.ShortReason(r))
   end

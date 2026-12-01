@@ -58,7 +58,10 @@ function Ideas.Checked(r)
   if not (r and r.itemID and r.v and (r.lotsSource == "scan" or r.lotsSource == "auction")) then return end
   for _, it in ipairs(Ideas.list) do
     if it.itemID == r.itemID then
-      it.checked = { verdict = r.v.code, profit = r.profit, price = r.sell, time = r.scanTime }
+      -- все цифры строки — из подробного расчёта, чтобы «Идеи» и «Подробно» совпадали
+      it.checked = { verdict = r.v.code, profit = r.profit, price = r.sell, time = r.scanTime,
+        current = r.levels and r.levels[1] and r.levels[1].price, median = r.refPrice, salesPerDay = r.V0,
+        qty = r.s and r.s.qty, cost = r.s and r.s.cost, roi = r.roi, days = r.days, reason = r.v.reasons and r.v.reasons[1] }
       return
     end
   end
