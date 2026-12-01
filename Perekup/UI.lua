@@ -530,6 +530,10 @@ function UI.Refresh()
     frame.reason:SetText(Model.ShortReason(r))
   end
   frame.suggestBtn:SetEnabled(state.manualSell ~= nil)
+  if ns.Buy then
+    frame.buyBtn:SetText(ns.Buy.ButtonText(r))
+    frame.buyBtn:SetEnabled(Data.IsAuctionOpen() and ns.Buy.stage ~= "waiting" and ns.Buy.stage ~= "buying")
+  end
 
   -- главные цифры
   if r.s then
@@ -760,6 +764,12 @@ local function Build()
     UI.Refresh()
   end)
   f.suggestBtn:SetPoint("TOPLEFT", 482, -120)
+  f.buyBtn = Button(f, "Выкупить по плану", 176, function() ns.Buy.Click(); UI.Refresh() end)
+  f.buyBtn:SetHeight(20)
+  f.buyBtn:SetPoint("TOPLEFT", 482, -142)
+  Tooltip(f.buyBtn, "Купить все лоты дешевле выбранной цены продажи. Товары: первый клик запрашивает цену у аукциона, " ..
+    "второй подтверждает (если цена выросла больше чем на 2% — покупка отменяется). Предметы: каждый клик покупает следующий лот. " ..
+    "Нужен открытый аукцион и свежий скан.")
 
   -- главные цифры
   f.kpis = {}

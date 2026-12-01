@@ -198,4 +198,25 @@ assert(sum.total.deposits == 120, "депозит не записан")
 assert(sum.total.sold == 20 and sum.total.income == 2 * (9000 - 450 + 60), "продажи записаны неверно: " .. sum.total.sold)
 ns.UI.ShowTab("ledger")
 for _, l in ipairs(captured) do if type(l) == "string" then print(l) else print(table.concat(l.cols, " | ")) end end
+-- выкуп по плану: клик — запрос цены, проверка, клик — подтверждение; дороже плана — отмена
+ns.Model.SetItem(2589, LINK)
+for _, f in ipairs(handlers.COMMODITY_SEARCH_RESULTS_UPDATED) do f.scripts.OnEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", 2589) end
+local plan = ns.Buy.Plan()
+assert(plan and plan.qty > 0, "план выкупа не построен")
+local started
+G.C_AuctionHouse.StartCommoditiesPurchase = function(id, q) started = q end
+local confirmed
+G.C_AuctionHouse.ConfirmCommoditiesPurchase = function(id, q) confirmed = q end
+G.C_AuctionHouse.CancelCommoditiesPurchase = function() end
+ns.Buy.Click()
+assert(started == plan.qty and ns.Buy.stage == "waiting", "запрос цены не отправлен")
+fire("COMMODITY_PRICE_UPDATED", 1, plan.cost * 2)
+assert(ns.Buy.stage == "idle", "дорогая покупка не отменена")
+ns.Buy.Click()
+fire("COMMODITY_PRICE_UPDATED", 1, plan.cost)
+assert(ns.Buy.stage == "confirm" and ns.Buy.ButtonText():find("Подтвердить"), "нет шага подтверждения")
+ns.Buy.Click()
+assert(confirmed == plan.qty, "покупка не подтверждена")
+fire("COMMODITY_PURCHASE_SUCCEEDED")
+assert(ns.Buy.stage == "idle", "после покупки не сброшено")
 print("SMOKE OK")

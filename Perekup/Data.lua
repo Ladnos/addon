@@ -136,7 +136,7 @@ function Data.IsAuctionOpen()
 end
 
 local function finishCommodity(itemID)
-  local lots = { ownQty = 0 }
+  local lots = { ownQty = 0, kind = "commodity" }
   local n = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
@@ -155,7 +155,7 @@ local function finishCommodity(itemID)
 end
 
 local function finishItem(itemKey)
-  local lots = { ownQty = 0 }
+  local lots = { ownQty = 0, kind = "item" }
   local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
@@ -172,7 +172,7 @@ local function finishItem(itemKey)
         lots.ownQty = lots.ownQty + q
         lots.ownMin = math.min(lots.ownMin or unit, unit)
       else
-        lots[#lots + 1] = { price = unit, qty = q }
+        lots[#lots + 1] = { price = unit, qty = q, auctionID = r.auctionID, buyout = r.buyoutAmount }
       end
     end
   end

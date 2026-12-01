@@ -14,6 +14,7 @@ Model.lua
 Ideas.lua
 Watch.lua
 Ledger.lua
+Buy.lua
 UI.lua
 AHPanel.lua
 Perekup.lua
