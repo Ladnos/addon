@@ -17,6 +17,7 @@ Ledger.lua
 Buy.lua
 Post.lua
 Craft.lua
+Vendor.lua
 UI.lua
 AHPanel.lua
 Perekup.lua

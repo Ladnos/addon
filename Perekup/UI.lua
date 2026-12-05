@@ -180,6 +180,25 @@ end
 local function detailLines(r)
   local lines = {}
   local function add(s) lines[#lines + 1] = s end
+  -- открыт из списка «Ниже торговца»: сколько можно купить и сдать NPC
+  if state.vendorFlip then
+    local v = state.vendorFlip
+    local d = Calc.VendorDeals((function()
+      local e = {}
+      for _, lot in ipairs(state.lots or {}) do e[#e + 1] = { itemID = state.itemID, unit = lot.price, qty = lot.qty } end
+      return e
+    end)(), function() return v end, { minProfit = 1 })[1]
+    if d then
+      add(string.format("|cff33ff33Сдать торговцу:|r торговец платит %s за шт. Дешевле на аукционе %d шт на %s, выгода %s. " ..
+        "Купите кнопкой «Выкупить по плану» и продайте NPC. Вердикт ниже — про перепродажу на аукционе, здесь он не важен.",
+        M(v), d.qty, M(d.cost), M(d.profit)))
+    elseif state.lots then
+      add(string.format("|cffffaa00Сдать торговцу:|r лотов дешевле %s (цена торговца) уже нет — их купили.", M(v)))
+    else
+      add(string.format("Сдать торговцу: торговец платит %s за шт. Просканируйте товар, чтобы увидеть лоты дешевле.", M(v)))
+    end
+    add("")
+  end
   if r.hasAuctionator then
     add(string.format("Auctionator: мин. цена |cffffffff%s|r%s, медиана за %d дн. |cffffffff%s|r",
       r.aPrice and M(r.aPrice) or "нет данных",
@@ -351,7 +370,41 @@ end
 local IDEA_X = { 0, 190, 262, 334, 392, 464, 550 }
 local requested = {}
 
+local VENDOR_X = { 0, 210, 290, 370, 430, 520, 590 }
+
+local function vendorLines()
+  local lines = {}
+  local function add(s) lines[#lines + 1] = s end
+  local V = ns.Vendor
+  add("|cffaaaaaaЛоты, которые дешевле, чем товар покупает торговец: купить и сразу сдать NPC (без комиссии и депозита). " ..
+    "«Полный скан АН» смотрит все лоты аукциона (сервер разрешает раз в 15 мин), без открытого аукциона — по базе Auctionator " ..
+    "(цена может быть устаревшей). «Проверить сканом» уточняет каждый товар прямо сейчас. Клик по строке — открыть товар: " ..
+    string.format("«Выкупить по плану» купит все лоты дешевле цены торговца. Показываются товары с выгодой от %s.|r", M(PerekupDB.vendorMinProfit or 100)))
+  if V.running or V.progress then add(V.progress or "Ищу..."); return lines end
+  if V.check.running then add(string.format("|cff66ccffПроверяю сканом: %d из %d...|r", V.check.done, V.check.total)) end
+  if #V.list == 0 then
+    add(V.time and "Лотов дешевле торговца не нашлось." or "Нажмите «Полный скан АН» при открытом аукционе (или сделайте полный скан в Auctionator).")
+    return lines
+  end
+  add(string.format("|cffaaaaaaОбновлено в %s (%s).|r", date("%H:%M", V.time),
+    ({ full = "полный скан аукциона", auctionator = "база Auctionator, проверьте сканом" })[V.source] or ""))
+  add({ color = "|cffffd100", x = VENDOR_X, cols = { "Товар", "Торговец", "Дешевле от", "Шт", "Вложить", "Выгода", "" } })
+  for i, d in ipairs(V.list) do
+    if i > 80 then add(string.format("|cffaaaaaa... ещё %d товаров|r", #V.list - 80)); break end
+    local name = ((C_Item and C_Item.GetItemInfo) or GetItemInfo)(d.itemID)
+    add({ color = d.checked and "|cff33ff33" or "|cffffffff", x = VENDOR_X, cols = {
+      name or ("item:" .. d.itemID), M(d.vendor), M(d.best), tostring(d.qty), M(d.cost), M(d.profit), d.checked and "скан" or "",
+    },
+      tooltip = string.format("%d лотов дешевле %s. %s Клик — открыть товар и купить «Выкупить по плану».", d.lots, M(d.vendor),
+        d.checked and ("Проверено сканом в " .. date("%H:%M", d.checked) .. ".") or "Ещё не проверено сканом: лоты могли уже купить."),
+      onClick = function() ns.Vendor.Open(d) end,
+    })
+  end
+  return lines
+end
+
 local function ideaLines()
+  if PerekupDB.ideasMode == "vendor" then return vendorLines() end
   local lines = {}
   local function add(s) lines[#lines + 1] = s end
   local I = ns.Ideas
@@ -642,11 +695,20 @@ function UI.Refresh()
     if ct then frame.cancelBtn:SetText(ct); frame.cancelBtn:SetShown(true) end
   end
   frame.watchSound:SetChecked(PerekupDB.alertSound ~= false)
+  local vmode = PerekupDB.ideasMode == "vendor"
   frame.ideasBtn:SetShown(activeTab == "ideas")
+  frame.modeBtn:SetShown(activeTab == "ideas")
+  frame.modeBtn:SetText(vmode and "Идеи перекупа" or "Ниже торговца")
   frame.checkAllBtn:SetShown(activeTab == "ideas")
-  frame.recheck:SetShown(activeTab == "ideas")
+  frame.recheck:SetShown(activeTab == "ideas" and not vmode)
   frame.recheck:SetChecked(PerekupDB.ideasRecheck == true)
-  frame.checkAllBtn:SetText(ns.Ideas.check.running and "Стоп" or "Проверить все")
+  if vmode then
+    frame.ideasBtn:SetText("Полный скан АН")
+    frame.checkAllBtn:SetText(ns.Vendor.check.running and "Стоп" or "Проверить сканом")
+  else
+    frame.ideasBtn:SetText("Найти идеи")
+    frame.checkAllBtn:SetText(ns.Ideas.check.running and "Стоп" or "Проверить все")
+  end
   frame.ledgerBar:SetShown(activeTab == "ledger")
   frame.status:SetShown(activeTab ~= "ledger" and activeTab ~= "ideas" and activeTab ~= "watch" and activeTab ~= "craft")
   frame.craftBtn:SetShown(activeTab == "craft")
@@ -735,6 +797,7 @@ local function BuildSettings(parent)
   field("ideaMaxCost", "Вложение до", 330, -232, 100, "Не показывать товары, выкуп которых дороже.", money, M)
   field("ideaMaxDays", "Продать за, дн.", 450, -232, 60, "Не показывать товары, распродажа которых дольше.", num, fmt)
   check("ideaOnlyGo", "Только «стоит»", 0, -258, true)
+  field("vendorMinProfit", "Торговец: выгода от", 480, -250, 90, "Список «Ниже торговца»: не показывать товары с меньшей выгодой. Пусто — 1с.", money, M)
   check("ideasAfterScan", "Искать идеи после полного скана Auctionator", 170, -258)
 
   Label(p, "Окно аукциона", 0, -292, "GameFontNormal")
@@ -885,10 +948,21 @@ local function Build()
   child:SetSize(630, 300)
   scroll:SetScrollChild(child)
   f.scroll, f.scrollChild, f.pool, f.rowPool = scroll, child, {}, {}
-  f.ideasBtn = Button(f, "Найти идеи", 120, function() ns.Ideas.Run() end)
+  f.ideasBtn = Button(f, "Найти идеи", 120, function()
+    if db().ideasMode == "vendor" then ns.Vendor.FullScan() else ns.Ideas.Run() end
+  end)
+  -- переключатель: идеи перекупа / лоты дешевле торговца
+  f.modeBtn = Button(f, "Ниже торговца", 120, function()
+    db().ideasMode = db().ideasMode == "vendor" and nil or "vendor"
+    UI.Refresh()
+  end)
+  f.modeBtn:SetPoint("BOTTOMLEFT", 14, 6)
+  Tooltip(f.modeBtn, "Переключить список: идеи перекупа или лоты на аукционе дешевле цены у торговца.")
   f.ideasBtn:SetPoint("BOTTOMRIGHT", -14, 6)
   -- проверка всех идей сканом при открытом аукционе
-  f.checkAllBtn = Button(f, "Проверить все", 130, function() ns.Ideas.CheckAll() end)
+  f.checkAllBtn = Button(f, "Проверить все", 130, function()
+    if db().ideasMode == "vendor" then ns.Vendor.CheckAll() else ns.Ideas.CheckAll() end
+  end)
   f.checkAllBtn:SetPoint("RIGHT", f.ideasBtn, "LEFT", -6, 0)
   Tooltip(f.checkAllBtn, "При открытом аукционе по очереди сканирует все товары из списка (с паузами под лимит запросов) " ..
     "и ставит каждой строке точный вердикт «(скан)». Нажмите ещё раз, чтобы остановить.")

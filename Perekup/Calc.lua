@@ -881,6 +881,38 @@ function Calc.Calibration(ratios, minN)
   return math.max(0.25, math.min(2, m)), #vals
 end
 
+-- ---------- лоты дешевле цены у торговца ----------
+-- entries: { {itemID =, unit = цена за штуку, qty =}, ... } — лоты аукциона (из полного скана или скана товара).
+-- vendor(itemID) -> цена продажи торговцу за штуку или nil. o: minProfit (за товар, по умолчанию 1).
+-- Сдача торговцу без комиссии и депозита: выгода лота = (торговец - цена) * штук.
+-- Возвращает список по товарам, отсортированный по выгоде:
+--   { {itemID, vendor, qty, cost, profit, best (самая низкая цена), lots}, ... }
+function Calc.VendorDeals(entries, vendor, o)
+  o = o or {}
+  local byItem, vcache = {}, {}
+  for _, e in ipairs(entries or {}) do
+    local id, unit, qty = e.itemID, e.unit, e.qty or 1
+    if id and unit and unit > 0 and qty > 0 then
+      local v = vcache[id]
+      if v == nil then v = vendor(id) or false; vcache[id] = v end
+      if v and unit < v then
+        local d = byItem[id]
+        if not d then d = { itemID = id, vendor = v, qty = 0, cost = 0, profit = 0, lots = 0 }; byItem[id] = d end
+        d.qty, d.cost, d.lots = d.qty + qty, d.cost + unit * qty, d.lots + 1
+        d.profit = d.profit + (v - unit) * qty
+        if not d.best or unit < d.best then d.best = unit end
+      end
+    end
+  end
+  local out = {}
+  for _, d in pairs(byItem) do
+    d.cost, d.profit = floor(d.cost + 0.5), floor(d.profit + 0.5)
+    if d.profit >= (o.minProfit or 1) then out[#out + 1] = d end
+  end
+  table.sort(out, function(a, b) return a.profit > b.profit end)
+  return out
+end
+
 -- Отсортировать идеи: сначала «стоит», потом «рискованно», внутри — по прибыли.
 function Calc.RankIdeas(ideas)
   local rank = { go = 4, check = 3, risky = 2, unknown = 1, no = 0 }
