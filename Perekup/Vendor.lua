@@ -10,9 +10,8 @@ local Vendor = { list = {}, time = nil, source = nil, running = false, progress 
 ns.Vendor = Vendor
 
 local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-local BATCH = 500
 local function say(t) print("|cff33ff99Перекуп:|r " .. t) end
-local function refresh() if ns.UI then ns.UI.Refresh() end end
+local function refresh() if ns.UI then (ns.UI.RefreshSoon or ns.UI.Refresh)() end end
 
 -- Цена у торговца за штуку, или nil, если предмет ещё не загружен (тогда запрашиваем загрузку).
 local requested = {}
@@ -65,26 +64,23 @@ function Vendor.FromAuctionator()
   if Vendor.running then return end
   if not Data.HasAuctionator() then say("нужен Auctionator с полным сканом или кнопка «Полный скан АН»."); return end
   local ids = Data.AuctionatorItemIDs()
-  local entries, i = {}, 0
+  local entries = {}
   Vendor.running = true
-  local function step()
-    local stop = math.min(i + BATCH, #ids)
-    for k = i + 1, stop do
-      local id = ids[k]
-      local price = Data.AuctionatorPrice(id)
-      if price and price > 0 then
-        local days = Data.AuctionatorDays(id)
-        local last = days[#days]
-        local qty = (last and type(last.available) == "number" and last.available > 0) and last.available or 1
-        entries[#entries + 1] = { itemID = id, unit = price, qty = qty }
-      end
+  Data.Chunked(#ids, function(k)
+    local id = ids[k]
+    local price = Data.AuctionatorPrice(id)
+    -- историю (дорого) читаем только для лотов дешевле торговца
+    local v = price and price > 0 and Vendor.Price(id)
+    if v == nil or (v and price < v) then
+      local days = Data.AuctionatorDays(id)
+      local last = days[#days]
+      local qty = (last and type(last.available) == "number" and last.available > 0) and last.available or 1
+      entries[#entries + 1] = { itemID = id, unit = price, qty = qty }
     end
-    i = stop
-    Vendor.progress = string.format("проверяю базу Auctionator: %d из %d...", i, #ids)
+  end, function(k)
+    Vendor.progress = string.format("проверяю базу Auctionator: %d из %d...", k, #ids)
     refresh()
-    if i < #ids then C_Timer.After(0.05, step) else finish(entries, "auctionator") end
-  end
-  step()
+  end, function() finish(entries, "auctionator") end)
 end
 
 -- ---------- полный скан аукциона ----------
@@ -128,22 +124,18 @@ function Vendor.ReadReplicate()
     return
   end
   local me = UnitName and UnitName("player")
-  local entries, i = {}, 0
-  local function step()
-    local stop = math.min(i + BATCH * 2, n)
-    for k = i, stop - 1 do
-      local _, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID = AH.GetReplicateItemInfo(k)
-      count = count or 1
-      if itemID and buyout and buyout > 0 and count > 0 and (not me or owner ~= me) then
-        entries[#entries + 1] = { itemID = itemID, unit = buyout / count, qty = count }
-      end
+  local entries = {}
+  -- индексы полного скана начинаются с 0
+  Data.Chunked(n, function(k)
+    local _, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID = AH.GetReplicateItemInfo(k - 1)
+    count = count or 1
+    if itemID and buyout and buyout > 0 and count > 0 and (not me or owner ~= me) then
+      entries[#entries + 1] = { itemID = itemID, unit = buyout / count, qty = count }
     end
-    i = stop
-    Vendor.progress = string.format("полный скан: разбираю лоты %d из %d...", i, n)
+  end, function(k)
+    Vendor.progress = string.format("полный скан: разбираю лоты %d из %d...", k, n)
     refresh()
-    if i < n then C_Timer.After(0.05, step) else finish(entries, "full") end
-  end
-  step()
+  end, function() finish(entries, "full") end)
 end
 
 -- ---------- точная проверка найденных товаров ----------

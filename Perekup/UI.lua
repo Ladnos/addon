@@ -98,6 +98,14 @@ function UI.OnAuctionResults(itemID, lots)
   end
 end
 
+-- Обновить окно не чаще раза в полсекунды (для прогресса долгих задач: полный пересчёт окна дорогой).
+local refreshPending = false
+function UI.RefreshSoon()
+  if refreshPending then return end
+  refreshPending = true
+  C_Timer.After(0.5, function() refreshPending = false; UI.Refresh() end)
+end
+
 function UI.Status(text)
   if frame then frame.status:SetText(text or "") end
 end

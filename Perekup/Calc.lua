@@ -510,7 +510,9 @@ function Calc.Forecast(s, p)
   local function market(t) return math.max(floorP, S * math.exp(-decay * t)) end
   local function demand(price) return V0 * (P0 / price) ^ e end
 
-  local dt = 0.05
+  -- шаг по времени: мелкий в первые дни (там решается почти всё), дальше крупнее — так в десятки раз быстрее
+  local function stepAt(tt) if tt < 2 then return 0.05 elseif tt < 10 then return 0.25 end return 1 end
+  local dt
   local t, price = 0, S
   local ours, comp = Q, s.equalQty or 0
   local revenue, lost, sold, compSold = 0, 0, 0, 0
@@ -520,6 +522,7 @@ function Calc.Forecast(s, p)
   local marks = { 1, 3, 7, 14, 30 }
   local mi = 1
   while ours > 1e-6 and t < maxDays do
+    dt = stepAt(t)
     local m = market(t)
     -- раз в repriceDays опускаем свои лоты до самой низкой цены (депозит за них сгорает)
     if t >= nextReprice then
@@ -539,15 +542,19 @@ function Calc.Forecast(s, p)
       local c = math.min(comp, buy); comp = comp - c; compSold = compSold + c; buy = buy - c
       if buy > 0 then buy = buy * (demand(price) / demand(low)) end
     end
+    local frac = 1
     if buy > 0 then
       local share = (ours + comp) > 0 and ours / (ours + comp) or 1
-      local mine = math.min(ours, buy * share)
+      local want = buy * share
+      local mine = math.min(ours, want)
+      -- распродали внутри шага: время — только его доля, чтобы срок не зависел от размера шага
+      if want > ours and want > 0 then frac = ours / want end
       local theirs = math.min(comp, buy - mine)
       ours, comp = ours - mine, comp - theirs
       sold, compSold = sold + mine, compSold + theirs
       revenue = revenue + mine * price * (1 - cut)
     end
-    t = t + dt
+    t = t + dt * frac
     if not soldByH and t >= H then soldByH, revenueByH, leftH, priceH = sold, revenue, ours, market(t) end
     if marks[mi] and t >= marks[mi] then
       path[#path + 1] = { day = marks[mi], price = price, left = ours }
@@ -683,7 +690,7 @@ function Calc.SuggestPrice(levels, o)
   end
   for i = 2, #levels do addCand(levels[i].price - 1) end
   if lp.refPrice then addCand(lp.refPrice) end
-  local steps = 40
+  local steps = o.steps or 40
   for i = 0, steps do addCand(nicePrice(low + (high - low) * i / steps)) end
   if #cands == 0 then addCand(high) end
 
@@ -804,7 +811,7 @@ function Calc.Idea(days, o)
   }
   -- дороже, чем товар когда-либо стоил за историю, не предлагаем: такую цену рынок не проверял
   local sug = Calc.SuggestPrice(levels, { cut = o.cut, depositPerUnit = o.depositPerUnit, budget = o.budget, liq = liq, verdict = ver,
-    maxPrice = math.max(maxSeen, cur), forecast = not o.holdMode })
+    maxPrice = math.max(maxSeen, cur), forecast = not o.holdMode, steps = o.steps or 12 })
   if not sug or sug.noGood then return nil end
   local cost = sug.scenario.cost
   local sellDays = sug.liq and sug.liq.days
