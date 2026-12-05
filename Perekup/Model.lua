@@ -13,6 +13,7 @@ function Model.SetItem(itemID, link)
   if itemID ~= state.itemID then
     state.lots, state.lotsSource, state.scanTime, state.manualSell = nil, nil, nil, nil
     state.ownQty, state.ownMin = 0, nil
+    state.vendorFlip = nil
   end
   state.itemID, state.link = itemID, link or state.link
 end

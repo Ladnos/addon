@@ -267,4 +267,25 @@ ns.UI.ShowTab("craft")
 local crow
 for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then crow = l end end
 assert(crow, "строка крафта не кликается")
+-- лоты дешевле торговца: полный скан, список, клик открывает товар с ценой торговца
+-- в моке GetItemInfo цена торговца — 13м
+local rep = { { "A", 1, 4, 1, true, 1, 0, 0, 0, 40, 0, nil, nil, "Other", nil, 0, 2589 },
+              { "B", 1, 1, 1, true, 1, 0, 0, 0, 50, 0, nil, nil, "Other", nil, 0, 4306 } }
+G.C_AuctionHouse.ReplicateItems = function() end
+G.C_AuctionHouse.GetNumReplicateItems = function() return #rep end
+G.C_AuctionHouse.GetReplicateItemInfo = function(i) return unpack(rep[i + 1], 1, 17) end
+G.UnitName = function() return "Me" end
+PerekupDB.lastReplicate = nil
+PerekupDB.vendorMinProfit = 1
+ns.Vendor.FullScan()
+fire("REPLICATE_ITEM_LIST_UPDATE")
+assert(#ns.Vendor.list == 1 and ns.Vendor.list[1].itemID == 2589 and ns.Vendor.list[1].profit == 12, "лоты дешевле торговца не найдены")
+PerekupDB.ideasMode = "vendor"
+ns.UI.ShowTab("ideas")
+local vrow
+for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then vrow = l end end
+assert(vrow, "строка «ниже торговца» не кликается")
+vrow.onClick()
+assert(ns.Model.state.itemID == 2589 and ns.Model.state.manualSell == 13, "товар не открыт с ценой торговца")
+PerekupDB.ideasMode = nil
 print("SMOKE OK")

@@ -5,7 +5,6 @@ local Calc, Data, Model = ns.Calc, ns.Data, ns.Model
 local Ideas = { list = {}, running = false, checked = 0, total = 0, time = nil }
 ns.Ideas = Ideas
 
-local BATCH = 300
 local KEEP = 40
 
 local function finish(found)
@@ -31,29 +30,25 @@ function Ideas.Run()
   local ids = Data.AuctionatorItemIDs()
   Ideas.running, Ideas.checked, Ideas.total = true, 0, #ids
   local opts = Model.IdeaOptions()
-  local found, i = {}, 0
-  local function step()
-    local stop = math.min(i + BATCH, #ids)
-    for k = i + 1, stop do
-      local id = ids[k]
-      -- если товар уже сканировали несколько раз, считаем по сканам — как в подробном расчёте
-      local snaps = Data.Snapshots(id)
-      opts.flow = nil
-      if #snaps >= 2 then
-        opts.flow = Calc.EstimateFlow(snaps)
-      end
-      local ok, idea = pcall(Calc.Idea, Data.AuctionatorDays(id), opts)
-      if ok and idea and idea.profit > 0 and idea.verdict ~= "no" then
-        idea.itemID = id
-        found[#found + 1] = idea
-      end
+  local found = {}
+  -- порциями по ~6 мс за кадр, чтобы игра не подвисала; окно обновляем не чаще раза в полсекунды
+  Data.Chunked(#ids, function(k)
+    local id = ids[k]
+    -- если товар уже сканировали несколько раз, считаем по сканам — как в подробном расчёте
+    local snaps = Data.Snapshots(id)
+    opts.flow = nil
+    if #snaps >= 2 then
+      opts.flow = Calc.EstimateFlow(snaps)
     end
-    i = stop
-    Ideas.checked = i
-    if ns.UI then ns.UI.Refresh() end
-    if i < #ids then C_Timer.After(0.05, step) else finish(found) end
-  end
-  step()
+    local ok, idea = pcall(Calc.Idea, Data.AuctionatorDays(id), opts)
+    if ok and idea and idea.profit > 0 and idea.verdict ~= "no" then
+      idea.itemID = id
+      found[#found + 1] = idea
+    end
+  end, function(k)
+    Ideas.checked = k
+    if ns.UI and ns.UI.RefreshSoon then ns.UI.RefreshSoon() end
+  end, function() finish(found) end)
 end
 
 -- После скана товара в подробном расчёте: запомнить настоящий вердикт в строке «Идей».

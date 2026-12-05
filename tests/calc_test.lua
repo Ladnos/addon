@@ -431,5 +431,17 @@ eq(Calc.Calibration({ 0.5, 0.6, 0.4 }, 3), 0.5, "поправка — медиа
 eq(Calc.Calibration({ 0.1, 0.1, 0.1 }, 3), 0.25, "поправка не меньше 0.25")
 eq(Calc.Calibration({ 0.5 }, 3), nil, "мало сделок — без поправки")
 
+
+-- лоты дешевле торговца
+local vd = Calc.VendorDeals({
+  { itemID = 1, unit = 40, qty = 10 }, { itemID = 1, unit = 60, qty = 5 }, { itemID = 1, unit = 100, qty = 3 },
+  { itemID = 2, unit = 5, qty = 1 }, { itemID = 3, unit = 1, qty = 100 },
+}, function(id) return ({ [1] = 50, [2] = 10, [3] = nil })[id] end, { minProfit = 6 })
+eq(#vd, 1, "товар без цены торговца и с маленькой выгодой отброшены")
+eq(vd[1].qty, 10, "только лоты дешевле торговца")
+eq(vd[1].profit, 100, "выгода (50-40)*10")
+eq(vd[1].cost, 400, "вложение")
+eq(vd[1].best, 40, "самая низкая цена")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)
