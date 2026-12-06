@@ -13,16 +13,13 @@ local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 local function say(t) print("|cff33ff99Перекуп:|r " .. t) end
 local function refresh() if ns.UI then (ns.UI.RefreshSoon or ns.UI.Refresh)() end end
 
--- Цена у торговца за штуку, или nil, если предмет ещё не загружен (тогда запрашиваем загрузку).
+-- Сколько торговец платит за штуку (цена продажи из подсказки предмета), false — не покупает,
+-- nil — предмет ещё не загружен (тогда запрашиваем загрузку).
+-- Только из GetItemInfo: Auctionator хранит цену, по которой торговец ПРОДАЁТ предмет, она другая.
 local requested = {}
 function Vendor.Price(itemID)
   local sell = select(11, GetItemInfo(itemID))
   if sell then return sell > 0 and sell or false end
-  local api = Auctionator and Auctionator.API and Auctionator.API.v1
-  if api and api.GetVendorPriceByItemID then
-    local ok, v = pcall(api.GetVendorPriceByItemID, "Perekup", itemID)
-    if ok and type(v) == "number" then return v > 0 and v or false end
-  end
   if not requested[itemID] and C_Item and C_Item.RequestLoadItemDataByID then
     requested[itemID] = true
     pcall(C_Item.RequestLoadItemDataByID, itemID)
@@ -41,22 +38,30 @@ end
 local function minProfit() return PerekupDB.vendorMinProfit or 100 end
 
 -- Посчитать список по набору лотов; предметы, которые ещё не загрузились, досчитать через 3 секунды.
-local function finish(entries, source, retried)
+local function finish(entries, source, tries)
+  tries = tries or 0
   local unknown = {}
-  local list = Calc.VendorDeals(entries, vendorFn(unknown), { minProfit = minProfit() })
-  if next(unknown) and not retried then
+  -- из базы Auctionator известна только мин. цена, но не количество: берём всё, что дешевле, и уточняем сканом
+  local rough = source == "auctionator"
+  local list = Calc.VendorDeals(entries, vendorFn(unknown), { minProfit = rough and 1 or minProfit() })
+  if next(unknown) and tries < 3 then
     Vendor.progress = "дозагружаю цены торговца..."
     refresh()
-    C_Timer.After(3, function() finish(entries, source, true) end)
+    C_Timer.After(2, function() finish(entries, source, tries + 1) end)
     return
   end
-  for _, d in ipairs(list) do d.source = source end
+  for _, d in ipairs(list) do d.source, d.rough = source, rough or nil end
   Vendor.list, Vendor.time, Vendor.source, Vendor.running, Vendor.progress = list, time(), source, false, nil
   local total = 0
   for _, d in ipairs(list) do total = total + d.profit end
-  say(string.format("лоты дешевле торговца: %d товаров, выгода до %s. Вкладка «Идеи» → «Ниже торговца».",
-    #list, Calc.FormatMoney(total)))
+  if rough then
+    say(string.format("в последнем скане Auctionator дешевле торговца: %d товаров. Количество уточню сканом аукциона.", #list))
+  else
+    say(string.format("лоты дешевле торговца: %d товаров, выгода до %s. Вкладка «Идеи» → «Ниже торговца».",
+      #list, Calc.FormatMoney(total)))
+  end
   refresh()
+  if rough and #list > 0 and Data.IsAuctionOpen() and not Vendor.check.running then Vendor.CheckAll() end
 end
 
 -- ---------- по базе Auctionator ----------
@@ -64,7 +69,7 @@ function Vendor.FromAuctionator()
   if Vendor.running then return end
   if not Data.HasAuctionator() then say("нужен Auctionator с полным сканом или кнопка «Полный скан АН»."); return end
   local ids = Data.AuctionatorItemIDs()
-  local entries = {}
+  local cands, latest = {}, nil
   Vendor.running = true
   Data.Chunked(#ids, function(k)
     local id = ids[k]
@@ -74,13 +79,23 @@ function Vendor.FromAuctionator()
     if v == nil or (v and price < v) then
       local days = Data.AuctionatorDays(id)
       local last = days[#days]
-      local qty = (last and type(last.available) == "number" and last.available > 0) and last.available or 1
-      entries[#entries + 1] = { itemID = id, unit = price, qty = qty }
+      if last and last.price and last.price > 0 then
+        cands[#cands + 1] = { itemID = id, unit = last.price, day = last.order,
+          avail = (type(last.available) == "number" and last.available > 0) and last.available or nil }
+        if not latest or last.order > latest then latest = last.order end
+      end
     end
   end, function(k)
     Vendor.progress = string.format("проверяю базу Auctionator: %d из %d...", k, #ids)
     refresh()
-  end, function() finish(entries, "auctionator") end)
+  end, function()
+    -- только товары, которые были в последнем скане Auctionator, по их цене из этого скана
+    local entries = {}
+    for _, c in ipairs(cands) do
+      if c.day == latest then entries[#entries + 1] = { itemID = c.itemID, unit = c.unit, qty = 1, avail = c.avail } end
+    end
+    finish(entries, "auctionator")
+  end)
 end
 
 -- ---------- полный скан аукциона ----------
@@ -163,7 +178,7 @@ local function checkStep()
         return e
       end)() or {}, function() return d.vendor end, { minProfit = 1 })[1]
       if res then
-        d.qty, d.cost, d.profit, d.best, d.lots, d.checked = res.qty, res.cost, res.profit, res.best, res.lots, time()
+        d.qty, d.cost, d.profit, d.best, d.lots, d.checked, d.rough = res.qty, res.cost, res.profit, res.best, res.lots, time(), nil
       else
         d.gone = true
       end
@@ -189,8 +204,9 @@ end
 function Vendor.Open(d)
   local _, link = GetItemInfo(d.itemID)
   Model.SetItem(d.itemID, link)
-  Model.state.manualSell = d.vendor
-  Model.state.vendorFlip = d.vendor
+  local v = Vendor.Price(d.itemID) or d.vendor
+  Model.state.manualSell = v
+  Model.state.vendorFlip = v
   if ns.UI then ns.UI.ShowTab("details") end
   if Data.IsAuctionOpen() and ns.UI then ns.UI.Scan() end
 end

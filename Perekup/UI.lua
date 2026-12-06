@@ -188,24 +188,25 @@ end
 local function detailLines(r)
   local lines = {}
   local function add(s) lines[#lines + 1] = s end
-  -- открыт из списка «Ниже торговца»: сколько можно купить и сдать NPC
-  if state.vendorFlip then
-    local v = state.vendorFlip
-    local d = Calc.VendorDeals((function()
-      local e = {}
-      for _, lot in ipairs(state.lots or {}) do e[#e + 1] = { itemID = state.itemID, unit = lot.price, qty = lot.qty } end
-      return e
-    end)(), function() return v end, { minProfit = 1 })[1]
-    if d then
-      add(string.format("|cff33ff33Сдать торговцу:|r торговец платит %s за шт. Дешевле на аукционе %d шт на %s, выгода %s. " ..
-        "Купите кнопкой «Выкупить по плану» и продайте NPC. Вердикт ниже — про перепродажу на аукционе, здесь он не важен.",
-        M(v), d.qty, M(d.cost), M(d.profit)))
-    elseif state.lots then
-      add(string.format("|cffffaa00Сдать торговцу:|r лотов дешевле %s (цена торговца) уже нет — их купили.", M(v)))
+  -- открыт из списка «Ниже торговца»: только расчёт по скану, без прогнозов перепродажи
+  local vv = Model.VendorView()
+  if vv then
+    add(string.format("|cffffd100Сдать торговцу.|r Торговец платит |cffffffff%s|r за шт (цена продажи из подсказки предмета).", M(vv.vendor)))
+    if not vv.scanned then
+      add("Просканируйте товар на аукционе, чтобы увидеть лоты дешевле.")
+    elseif vv.qty > 0 then
+      add(string.format("Дешевле торговца сейчас: |cffffffff%d шт|r в %d лот(ах), самый дешёвый по %s.", vv.qty, vv.lots, M(vv.best)))
+      add(string.format("Выкупить: |cffffffff%s|r", M(vv.cost)))
+      add(string.format("Торговец заплатит: |cffffffff%s|r", M(vv.payout)))
+      add(string.format("Выгода: |cff33ff33%s|r", M(vv.profit)))
+      add("Купите кнопкой «Выкупить» (берутся только лоты строго дешевле цены торговца) и продайте всё NPC.")
     else
-      add(string.format("Сдать торговцу: торговец платит %s за шт. Просканируйте товар, чтобы увидеть лоты дешевле.", M(v)))
+      add(string.format("|cffffaa00Лотов дешевле %s на аукционе сейчас нет.|r Самая дешёвая цена: %s.", M(vv.vendor),
+        (state.lots and state.lots[1]) and M(state.lots[1].price) or "—"))
     end
-    add("")
+    if r.ownQty and r.ownQty > 0 then add(string.format("Ваши лоты (%d шт) не считаются.", r.ownQty)) end
+    if state.scanTime then add(string.format("|cffaaaaaaСкан в %s.|r", date("%H:%M:%S", state.scanTime))) end
+    return lines
   end
   if r.hasAuctionator then
     add(string.format("Auctionator: мин. цена |cffffffff%s|r%s, медиана за %d дн. |cffffffff%s|r",
@@ -384,10 +385,11 @@ local function vendorLines()
   local lines = {}
   local function add(s) lines[#lines + 1] = s end
   local V = ns.Vendor
-  add("|cffaaaaaaЛоты, которые дешевле, чем товар покупает торговец: купить и сразу сдать NPC (без комиссии и депозита). " ..
-    "«Полный скан АН» смотрит все лоты аукциона (сервер разрешает раз в 15 мин), без открытого аукциона — по базе Auctionator " ..
-    "(цена может быть устаревшей). «Проверить сканом» уточняет каждый товар прямо сейчас. Клик по строке — открыть товар: " ..
-    string.format("«Выкупить по плану» купит все лоты дешевле цены торговца. Показываются товары с выгодой от %s.|r", M(PerekupDB.vendorMinProfit or 100)))
+  add("|cffaaaaaaТолько товары, у которых в последнем скане цена выкупа на аукционе строго ниже цены, по которой их покупает торговец " ..
+    "(цена продажи из подсказки предмета). Купить и сразу сдать NPC: без комиссии и депозита. " ..
+    "«Полный скан АН» смотрит все лоты аукциона (сервер разрешает раз в 15 мин). Без него берётся последний скан Auctionator: " ..
+    "там известна только минимальная цена, поэтому количество уточняется сканом каждого товара. Клик по строке — открыть товар и выкупить. " ..
+    string.format("После полного скана показываются товары с выгодой от %s.|r", M(PerekupDB.vendorMinProfit or 100)))
   if V.running or V.progress then add(V.progress or "Ищу..."); return lines end
   if V.check.running then add(string.format("|cff66ccffПроверяю сканом: %d из %d...|r", V.check.done, V.check.total)) end
   if #V.list == 0 then
@@ -395,16 +397,19 @@ local function vendorLines()
     return lines
   end
   add(string.format("|cffaaaaaaОбновлено в %s (%s).|r", date("%H:%M", V.time),
-    ({ full = "полный скан аукциона", auctionator = "база Auctionator, проверьте сканом" })[V.source] or ""))
-  add({ color = "|cffffd100", x = VENDOR_X, cols = { "Товар", "Торговец", "Дешевле от", "Шт", "Вложить", "Выгода", "" } })
+    ({ full = "полный скан аукциона", auctionator = "последний скан Auctionator" })[V.source] or ""))
+  add({ color = "|cffffd100", x = VENDOR_X, cols = { "Товар", "Торговец", "Дешевле от", "Шт", "Выкуп", "Выгода", "" } })
   for i, d in ipairs(V.list) do
     if i > 80 then add(string.format("|cffaaaaaa... ещё %d товаров|r", #V.list - 80)); break end
     local name = ((C_Item and C_Item.GetItemInfo) or GetItemInfo)(d.itemID)
-    add({ color = d.checked and "|cff33ff33" or "|cffffffff", x = VENDOR_X, cols = {
-      name or ("item:" .. d.itemID), M(d.vendor), M(d.best), tostring(d.qty), M(d.cost), M(d.profit), d.checked and "скан" or "",
+    add({ color = d.checked and "|cff33ff33" or (d.rough and "|cffaaaaaa" or "|cffffffff"), x = VENDOR_X, cols = {
+      name or ("item:" .. d.itemID), M(d.vendor), M(d.best), d.rough and "?" or tostring(d.qty), d.rough and "?" or M(d.cost),
+      d.rough and (M(d.vendor - d.best) .. "/шт") or M(d.profit), d.checked and "скан" or "",
     },
-      tooltip = string.format("%d лотов дешевле %s. %s Клик — открыть товар и купить «Выкупить по плану».", d.lots, M(d.vendor),
-        d.checked and ("Проверено сканом в " .. date("%H:%M", d.checked) .. ".") or "Ещё не проверено сканом: лоты могли уже купить."),
+      tooltip = d.rough and string.format("В последнем скане Auctionator самая дешёвая цена %s, торговец платит %s. Сколько штук дешевле — " ..
+        "покажет «Проверить сканом» или клик по строке.", M(d.best), M(d.vendor))
+        or string.format("%d лотов дешевле %s. %s Клик — открыть товар и выкупить.", d.lots, M(d.vendor),
+        d.checked and ("Проверено сканом в " .. date("%H:%M", d.checked) .. ".") or "Из полного скана: лоты могли уже купить."),
       onClick = function() ns.Vendor.Open(d) end,
     })
   end
@@ -658,7 +663,26 @@ function UI.Refresh()
   end
 
   -- главные цифры
-  if r.s then
+  local vv = Model.VendorView()
+  if vv then
+    if not vv.scanned then
+      frame.verdict:SetText("Нужен скан")
+      frame.verdict:SetTextColor(1, 0.82, 0)
+    elseif vv.qty > 0 then
+      frame.verdict:SetText("СДАТЬ ТОРГОВЦУ")
+      frame.verdict:SetTextColor(0.2, 1, 0.2)
+    else
+      frame.verdict:SetText("Дешевле торговца нет")
+      frame.verdict:SetTextColor(0.67, 0.67, 0.67)
+    end
+    frame.priceLine:SetText(string.format("Торговец платит |cffffffff%s|r за шт", M(vv.vendor)))
+    frame.reason:SetText(vv.scanned and vv.qty > 0 and "Покупаются только лоты строго дешевле цены торговца." or "")
+    setKpi(1, "Дешевле торговца", vv.scanned and (vv.qty .. " шт") or nil)
+    setKpi(2, "Торговец за шт", M(vv.vendor))
+    setKpi(3, "Выкупить за", vv.scanned and M(vv.cost) or nil)
+    setKpi(4, "Торговец заплатит", vv.scanned and M(vv.payout) or nil)
+    setKpi(5, "Выгода", vv.scanned and M(vv.profit) or nil)
+  elseif r.s then
     setKpi(1, "Выкупить сейчас", string.format("%d шт за %s", r.s.qty, M(r.s.cost)))
     if r.l and r.l.forecast then
       setKpi(2, "Ср. цена продажи", M(r.l.avgPrice))
@@ -681,7 +705,7 @@ function UI.Refresh()
   frame.settings:SetShown(activeTab == "settings")
   frame.scroll:SetShown(activeTab ~= "settings")
   if activeTab == "details" then
-    UI.Render(r.status == "ok" and detailLines(r) or { "Здесь появится разбор расчёта после скана." })
+    UI.Render((r.status == "ok" or vv) and detailLines(r) or { "Здесь появится разбор расчёта после скана." })
   elseif activeTab == "variants" then
     UI.Render(r.status == "ok" and variantLines(r) or { "Здесь появятся варианты цены после скана." })
   elseif activeTab == "ideas" then
@@ -694,7 +718,7 @@ function UI.Refresh()
     UI.Render(ledgerLines())
   end
   frame.watchBar:SetShown(activeTab == "watch")
-  local showPost = activeTab == "details" and ns.Post and Data.IsAuctionOpen() and r.status == "ok"
+  local showPost = activeTab == "details" and ns.Post and Data.IsAuctionOpen() and r.status == "ok" and not vv
   frame.postBtn:SetShown(showPost)
   frame.cancelBtn:SetShown(false)
   if showPost then

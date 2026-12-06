@@ -18,10 +18,12 @@ local function refresh() if ns.UI then ns.UI.Refresh() end end
 -- План для товара в окне: что и почём покупать.
 function Buy.Plan(r)
   r = r or Model.Compute()
-  if r.status ~= "ok" or not r.s or not r.sell then return nil, "нет расчёта: выберите товар и просканируйте его" end
+  if r.status ~= "ok" or not ((r.s and r.sell) or Model.state.vendorFlip) then return nil, "нет расчёта: выберите товар и просканируйте его" end
   if r.lotsSource == "manual" then return nil, "ручной режим: сначала просканируйте лоты на аукционе" end
   local lots = Model.state.lots
-  local limit = r.buyEqual and r.sell or (r.sell - 1)
+  local vf = Model.state.vendorFlip
+  -- «Сдать торговцу»: строго дешевле цены торговца, без учёта настроек перепродажи
+  local limit = vf and (vf - 1) or (r.buyEqual and r.sell or (r.sell - 1))
   local qty, cost, items = 0, 0, {}
   for _, lot in ipairs(lots or {}) do
     if lot.price <= limit then
@@ -30,11 +32,11 @@ function Buy.Plan(r)
     end
   end
   table.sort(items, function(a, b) return a.price < b.price end)
-  if qty == 0 then return nil, "дешевле " .. M(r.sell) .. " лотов нет" end
+  if qty == 0 then return nil, "дешевле " .. M(vf or r.sell) .. " лотов нет" end
   if r.budget and r.budget > 0 and cost > r.budget then
     return nil, "не хватает бюджета: нужно " .. M(cost) .. ", доступно " .. M(r.budget)
   end
-  return { itemID = r.itemID, qty = qty, cost = cost, limit = limit, sell = r.sell, kind = lots.kind, items = items, r = r }
+  return { itemID = r.itemID, qty = qty, cost = cost, limit = limit, sell = vf or r.sell, kind = lots.kind, items = items, r = r }
 end
 
 function Buy.ButtonText(r)
@@ -90,7 +92,7 @@ function Buy.Click()
     refresh()
     return
   end
-  Buy.pending = { itemID = plan.itemID, qty = plan.qty, expected = plan.cost, budget = plan.r.budget }
+  Buy.pending = { itemID = plan.itemID, qty = plan.qty, expected = plan.cost, budget = plan.r.budget, vendor = Model.state.vendorFlip }
   Buy.stage = "waiting"
   local ok, err = pcall(AH.StartCommoditiesPurchase, plan.itemID, plan.qty)
   if not ok then Buy.Cancel("ошибка запроса цены: " .. tostring(err)) end
@@ -119,7 +121,8 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
   elseif event == "COMMODITY_PRICE_UPDATED" and Buy.stage == "waiting" and p then
     local unit, total = a1, a2
     p.unit, p.total = unit, total
-    if total > p.expected * TOLERANCE then
+    -- «Сдать торговцу»: без запаса — дороже плана значит часть лотов уже дороже торговца
+    if total > (p.vendor and p.expected or p.expected * TOLERANCE) then
       Buy.Cancel(string.format("цена выросла: %s вместо %s по плану — покупка отменена, пересканируйте", M(total), M(p.expected)))
     elseif p.budget and p.budget > 0 and total > p.budget then
       Buy.Cancel("не хватает бюджета: " .. M(total))

@@ -287,5 +287,36 @@ for _, l in ipairs(captured) do if type(l) == "table" and l.onClick then vrow = 
 assert(vrow, "строка «ниже торговца» не кликается")
 vrow.onClick()
 assert(ns.Model.state.itemID == 2589 and ns.Model.state.manualSell == 13, "товар не открыт с ценой торговца")
+-- режим «сдать торговцу»: только строго дешевле цены торговца, без прогноза
+G.Auctionator.API.v1.GetVendorPriceByItemID = function() return 720 end -- цена покупки у NPC, не должна использоваться
+assert(ns.Vendor.Price(2589) == 13, "цена торговца взята не из подсказки предмета")
+ns.Model.SetLots(2589, { ownQty = 0, kind = "commodity", { price = 10, qty = 3 }, { price = 13, qty = 2 }, { price = 20, qty = 1 } }, "scan")
+local vv = ns.Model.VendorView()
+assert(vv and vv.qty == 3 and vv.cost == 30 and vv.payout == 39 and vv.profit == 9, "расчёт «сдать торговцу» неверен")
+local plan = ns.Buy.Plan()
+assert(plan and plan.qty == 3 and plan.limit == 12, "выкуп берёт лоты не строго дешевле торговца")
+ns.UI.ShowTab("details")
+local vtext = false
+for _, l in ipairs(captured) do if type(l) == "string" and l:find("Сдать торговцу") then vtext = true end
+  if type(l) == "string" and l:find("Прогноз") then error("в режиме «сдать торговцу» не должно быть прогноза") end end
+assert(vtext, "нет расчёта «сдать торговцу»")
+-- база Auctionator: только товары из последнего скана, по цене этого скана
+G.Auctionator.Database.db = { ["2589"] = {}, ["4306"] = {}, ["5000"] = {} }
+local hist = {
+  ["2589"] = { { rawDay = 10, minSeen = 20 }, { rawDay = 11, minSeen = 9 } },   -- в последнем скане 9м < 13м
+  ["4306"] = { { rawDay = 10, minSeen = 5 } },                                  -- дёшево, но не в последнем скане
+  ["5000"] = { { rawDay = 11, minSeen = 14 } },                                 -- в последнем скане дороже торговца
+}
+local oldHist = G.Auctionator.Database.GetPriceHistory
+G.Auctionator.Database.GetPriceHistory = function(_, key) return hist[key] or {} end
+G.Auctionator.API.v1.GetAuctionPriceByItemID = function(_, id) return ({ [2589] = 9, [4306] = 5, [5000] = 14 })[id] end
+ns.Vendor.check.running = false
+local wasOpen = ns.Data.IsAuctionOpen
+ns.Data.IsAuctionOpen = function() return false end
+ns.Vendor.FromAuctionator()
+ns.Data.IsAuctionOpen = wasOpen
+assert(#ns.Vendor.list == 1 and ns.Vendor.list[1].itemID == 2589 and ns.Vendor.list[1].best == 9 and ns.Vendor.list[1].rough,
+  "по базе Auctionator взяты товары не из последнего скана")
+G.Auctionator.Database.GetPriceHistory = oldHist
 PerekupDB.ideasMode = nil
 print("SMOKE OK")
