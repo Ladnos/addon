@@ -118,6 +118,32 @@ end
 local scan = { itemID = nil, itemKey = nil, callback = nil, kind = nil }
 local auctionOpen = false
 
+-- ---------- работа порциями, без лагов ----------
+-- Обработать n элементов (fn(k) для k = 1..n) порциями: в каждом кадре не дольше budgetMs (по умолчанию 6 мс),
+-- между порциями отдаём кадр игре. onProgress(k) — после каждой порции, onDone() — в конце.
+local now = debugprofilestop or (GetTimePreciseSec and function() return GetTimePreciseSec() * 1000 end)
+function Data.Chunked(n, fn, onProgress, onDone, budgetMs)
+  budgetMs = budgetMs or 6
+  local k = 0
+  local function step()
+    local start = now and now()
+    local count = 0
+    while k < n do
+      k = k + 1
+      fn(k)
+      count = count + 1
+      if now then
+        if now() - start >= budgetMs then break end
+      elseif count >= 50 then
+        break
+      end
+    end
+    if onProgress then onProgress(k) end
+    if k < n then C_Timer.After(0, step) elseif onDone then onDone() end
+  end
+  step()
+end
+
 function Data.IsScanning()
   return scan.callback ~= nil
 end

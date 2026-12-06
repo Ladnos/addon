@@ -78,6 +78,26 @@ function AHPanel.Refresh()
   local r = Model.Compute()
   for _, l in ipairs(panel.lines) do l:SetText("") end
   panel.item:SetText(r.link or r.name or "")
+  local vv = Model.VendorView()
+  if vv then
+    -- «Сдать торговцу»: только расчёт по скану, без вердикта перепродажи
+    local yes = vv.scanned and vv.qty > 0
+    panel.verdict:SetText(not vv.scanned and "Нужен скан" or (yes and "СДАТЬ ТОРГОВЦУ" or "Дешевле торговца нет"))
+    if yes then panel.verdict:SetTextColor(0.2, 1, 0.2) else panel.verdict:SetTextColor(1, 0.82, 0) end
+    panel.price:SetText("Торговец платит: |cffffffff" .. M(vv.vendor) .. "|r за шт")
+    if yes then
+      panel.lines[1]:SetText(string.format("Дешевле торговца: %d шт", vv.qty))
+      panel.lines[2]:SetText("Выкупить за: " .. M(vv.cost))
+      panel.lines[3]:SetText("Торговец заплатит: " .. M(vv.payout))
+      panel.lines[4]:SetText("Выгода: |cff33ff33" .. M(vv.profit) .. "|r")
+    end
+    panel.reason:SetText(yes and "Покупаются только лоты строго дешевле цены торговца." or "")
+    if ns.Buy then
+      panel.buy:SetText(ns.Buy.ButtonText(r))
+      panel.buy:SetEnabled(yes and ns.Buy.stage ~= "waiting" and ns.Buy.stage ~= "buying")
+    end
+    return
+  end
   if r.status ~= "ok" then
     panel.verdict:SetText(r.status == "empty" and "Лотов нет" or "Выберите товар")
     panel.verdict:SetTextColor(1, 0.82, 0)

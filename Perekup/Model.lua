@@ -13,6 +13,7 @@ function Model.SetItem(itemID, link)
   if itemID ~= state.itemID then
     state.lots, state.lotsSource, state.scanTime, state.manualSell = nil, nil, nil, nil
     state.ownQty, state.ownMin = 0, nil
+    state.vendorFlip = nil
   end
   state.itemID, state.link = itemID, link or state.link
 end
@@ -41,6 +42,25 @@ function Model.ComputeFor(itemID, lots)
 end
 
 -- Срок выставления 12/24/48 ч -> индекс API и дни.
+-- Режим «Сдать торговцу»: только расчёт по текущему скану, без прогнозов.
+-- Возвращает { vendor, qty, cost, payout, profit, best, lots } или nil, если режим не включён.
+-- Лот берётся, только если его цена за штуку строго ниже цены торговца.
+function Model.VendorView()
+  local v = state.vendorFlip
+  if not v then return nil end
+  local out = { vendor = v, qty = 0, cost = 0, payout = 0, profit = 0, lots = 0, scanned = state.lots ~= nil and state.lotsSource ~= "manual" }
+  for _, lot in ipairs(out.scanned and state.lots or {}) do
+    if lot.price < v then
+      out.qty, out.cost, out.lots = out.qty + lot.qty, out.cost + lot.price * lot.qty, out.lots + 1
+      if not out.best or lot.price < out.best then out.best = lot.price end
+    end
+  end
+  out.cost = math.floor(out.cost + 0.5)
+  out.payout = v * out.qty
+  out.profit = out.payout - out.cost
+  return out
+end
+
 function Model.Duration()
   local h = PerekupDB.durationHours or 48
   if h <= 12 then return 1, 0.5 elseif h <= 24 then return 2, 1 end
